@@ -1,0 +1,22 @@
+@'
+# Credentials
+config/*.xml
+
+# Productive server inventory
+config/ilo-hosts.csv
+
+# HPE firmware packages
+firmware/*.bin
+firmware/*.fwpkg
+
+# Logs and reports
+logs/*.log
+logs/*.csv
+
+# Temporary files
+*.tmp
+*.bak
+
+# VS Code local settings
+.vscode/
+'@ | Set-Content -Path ".\.gitignore" -Encoding utf8

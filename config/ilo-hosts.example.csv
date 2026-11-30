@@ -1,0 +1,3 @@
+Hostname,IP,Enabled,AllowUpdate
+ilo-server01,192.168.1.101,True,False
+ilo-server02,192.168.1.102,True,False
