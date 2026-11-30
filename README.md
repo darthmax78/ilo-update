@@ -1,20 +1,22 @@
 # HPE iLO Update
 
-PowerShell-basiertes Werkzeug zur zentralen Inventarisierung, Prüfung und späteren Aktualisierung der iLO-Firmware auf mehreren HPE ProLiant Servern.
+PowerShell-basiertes Werkzeug zur zentralen Inventarisierung, Prüfung, Planung und späteren Aktualisierung der iLO-Firmware auf mehreren HPE ProLiant Servern.
 
 Das Projekt verfolgt einen kontrollierten und modularen Ansatz. Komplexere Funktionen werden getrennt entwickelt, einzeln getestet und anschließend in das Hauptskript integriert.
 
-> Aktueller Entwicklungsstand: v0.1.0 - Discovery
+> Aktueller Entwicklungsstand: v0.2.0 - Planning
 >
-> Der aktuelle Stand arbeitet ausschließlich lesend. Firmware-Updates sind noch nicht implementiert.
+> v0.1.0 Discovery ist abgeschlossen und als Git-Tag verfügbar.
+>
+> Auch v0.2.0 bleibt vollständig read-only. Firmware-Updates werden erst in einer späteren Entwicklungsphase implementiert.
 
 ---
 
 ## Ziel des Projekts
 
-Das Projekt soll die Verwaltung und Aktualisierung mehrerer HPE iLO Management Controller über PowerShell vereinfachen.
+Das Projekt soll die Verwaltung und Aktualisierung mehrerer HPE iLO Management Controller über PowerShell vereinfachen und gleichzeitig einen kontrollierten, nachvollziehbaren Workflow ermöglichen.
 
-Der geplante Ablauf:
+Der geplante Gesamtprozess:
 
 1. Server aus einer zentralen CSV-Datei einlesen
 2. Konfiguration validieren
@@ -22,11 +24,42 @@ Der geplante Ablauf:
 4. Redfish-Erreichbarkeit prüfen
 5. Serverinformationen ermitteln
 6. iLO- und Firmwareinformationen ermitteln
-7. Installierte Firmware mit einer Zielversion vergleichen
-8. Update-Plan erstellen
-9. Server explizit für Updates freigeben
-10. Firmware sequenziell aktualisieren
-11. Ergebnis verifizieren und protokollieren
+7. Firmware-Zieldefinition laden
+8. Installierte Firmware mit der Zielversion vergleichen
+9. Firmware-Kompatibilität prüfen
+10. Update-Plan erzeugen
+11. Server explizit für Updates freigeben
+12. Firmware später sequenziell aktualisieren
+13. Ergebnis verifizieren und protokollieren
+
+---
+
+## Entwicklungsprinzip
+
+Das Projekt wird bewusst in getrennten Entwicklungsphasen aufgebaut:
+
+```text
+v0.1.0
+Discovery
+Read-only
+    |
+    v
+v0.2.0
+Planning
+Read-only
+    |
+    v
+v0.3.0
+Single Server Update
+Schreibend
+    |
+    v
+v0.4.0
+Rollout
+Schreibend
+```
+
+Damit existiert vor der ersten schreibenden Firmwareoperation ein vollständig getesteter Discovery- und Planning-Unterbau.
 
 ---
 
@@ -46,8 +79,9 @@ Vorteile:
 - nachvollziehbare Änderungen
 - isolierbare Fehler
 - einfachere Tests
-- klare Trennung zwischen Discovery und späteren Schreiboperationen
-- nachvollziehbare Entwicklungsstände über Git
+- klare Trennung zwischen Discovery, Planning und Update
+- bekannte funktionierende Stände über Git
+- kontrollierte Erweiterung der Redfish-Funktionen
 
 ---
 
@@ -75,7 +109,11 @@ ilo-update\
 │   ├── Test-iLOConnection.ps1
 │   ├── Get-iLOSystemInfo.ps1
 │   ├── Get-iLOFirmwareInfo.ps1
-│   └── Write-iLOLog.ps1
+│   ├── Write-iLOLog.ps1
+│   ├── Import-iLOFirmwareTarget.ps1
+│   ├── Compare-iLOFirmwareVersion.ps1
+│   ├── Test-iLOFirmwareCompatibility.ps1
+│   └── Get-iLOUpdatePlan.ps1
 │
 ├── firmware\
 │   └── README.md
@@ -84,7 +122,7 @@ ilo-update\
     └── .gitkeep
 ```
 
-Die produktive Serverliste, Credential-Datei, Firmwaredateien und Logs werden nicht im Repository gespeichert.
+Die zusätzlichen Planning-Funktionen werden im Rahmen von v0.2.0 schrittweise implementiert.
 
 ---
 
@@ -98,7 +136,7 @@ Die produktive Serverliste, Credential-Datei, Firmwaredateien und Logs werden ni
 - Netzwerkzugriff auf die iLO-Management-Schnittstellen
 - HPE ProLiant Server mit Redfish-Unterstützung
 - geeigneter iLO-Benutzer
-- HPE iLO Firmware für spätere Update-Funktionen
+- HPE iLO Firmware für spätere Planning- und Update-Funktionen
 
 PowerShell-Version prüfen:
 
@@ -126,7 +164,7 @@ ilo-server01,192.168.1.101,True,False
 ilo-server02,192.168.1.102,True,False
 ```
 
-Eine Beispielkonfiguration wird im Repository bereitgestellt:
+Eine Beispielkonfiguration befindet sich im Repository:
 
 ```text
 config\ilo-hosts.example.csv
@@ -138,10 +176,10 @@ config\ilo-hosts.example.csv
 |---|---|
 | `Hostname` | Hostname des iLO Management Controllers |
 | `IP` | Management-IP-Adresse |
-| `Enabled` | Server wird verarbeitet |
-| `AllowUpdate` | Server ist ausdrücklich für Firmware-Updates freigegeben |
+| `Enabled` | Server wird vom Skript verarbeitet |
+| `AllowUpdate` | Server ist für einen späteren Firmware-Update ausdrücklich freigegeben |
 
-Für einen späteren Firmware-Update müssen beide Werte gesetzt sein:
+Für einen späteren Firmware-Update müssen grundsätzlich beide Werte gesetzt sein:
 
 ```text
 Enabled=True
@@ -154,7 +192,40 @@ Standardmäßig gilt:
 AllowUpdate=False
 ```
 
-Die bloße Aufnahme eines Servers in die CSV führt dadurch später nicht automatisch zu einem Firmware-Update.
+Die Aufnahme eines Servers in die CSV führt dadurch niemals automatisch zu einem Firmware-Update.
+
+---
+
+## Firmware-Zielkonfiguration
+
+Für v0.2.0 wird die Ziel-Firmware getrennt von der Serverliste definiert.
+
+Geplant ist:
+
+```text
+config\ilo-firmware-targets.csv
+```
+
+Beispielstruktur:
+
+```csv
+iLOGeneration,TargetVersion,FirmwareFile,Enabled
+iLO 5,3.xx,ilo5_xxx.bin,True
+```
+
+Die Details werden im Rahmen von v0.2.0 implementiert und getestet.
+
+Die Trennung zwischen Serverliste und Firmware-Zieldefinition verhindert, dass dieselbe Zielversion für viele Server mehrfach gepflegt werden muss.
+
+Die Zieldefinition soll später mindestens enthalten:
+
+- iLO-Generation
+- Zielversion
+- Firmwaredatei
+- Aktivierungsstatus
+- SHA-256-Prüfsumme der verwendeten Firmwaredatei
+
+Firmwaredateien selbst werden nicht in Git gespeichert.
 
 ---
 
@@ -173,7 +244,7 @@ Die lokale Credential-Datei lautet:
 config\ilo-credential.xml
 ```
 
-Sie wird über folgendes Skript erzeugt:
+Sie wird mit folgendem Skript erzeugt:
 
 ```text
 Initialize-iLOCredential.ps1
@@ -205,7 +276,7 @@ Credentials oder Passwortinhalte werden nicht protokolliert.
 
 ## Git-Schutz
 
-Die `.gitignore` verhindert, dass lokale und sensible Daten regulär in das Repository aufgenommen werden.
+Die `.gitignore` verhindert, dass lokale und sensible Daten in das Repository aufgenommen werden.
 
 Insbesondere ausgeschlossen sind:
 
@@ -266,16 +337,6 @@ Aufgaben:
 - doppelte IP-Adressen erkennen
 - normalisierte Serverobjekte zurückgeben
 
-Beispiel:
-
-```powershell
-. ".\functions\Import-iLOConfiguration.ps1"
-
-$Servers = Import-iLOConfiguration `
-    -Path ".\config\ilo-hosts.csv" `
-    -Verbose
-```
-
 ---
 
 ### Import-iLOCredential.ps1
@@ -291,16 +352,6 @@ Aufgaben:
 - SecureString prüfen
 - Credential zurückgeben
 
-Beispiel:
-
-```powershell
-. ".\functions\Import-iLOCredential.ps1"
-
-$Credential = Import-iLOCredential `
-    -Path ".\config\ilo-credential.xml" `
-    -Verbose
-```
-
 ---
 
 ### Invoke-iLORedfishRequest.ps1
@@ -315,7 +366,7 @@ Der aktuelle Entwicklungsstand unterstützt ausschließlich:
 HTTP GET
 ```
 
-Damit kann die Funktion derzeit keine Konfigurations- oder Firmwareänderungen durchführen.
+Damit sind die bisherigen Entwicklungsstände technisch read-only.
 
 Implementiert sind:
 
@@ -328,17 +379,6 @@ Implementiert sind:
 - HTTP-Fehlerbehandlung
 - Netzwerk- und Timeoutfehler
 - strukturierte Rückgabe der Redfish-Antwort
-
-Beispiel:
-
-```powershell
-$Response = Invoke-iLORedfishRequest `
-    -Address "ilo-server01.example.local" `
-    -Credential $Credential `
-    -Path "/redfish/v1/" `
-    -SkipCertificateCheck `
-    -Verbose
-```
 
 ---
 
@@ -358,65 +398,13 @@ Die Funktion prüft:
 - Managers-Endpunkt
 - UpdateService-Endpunkt
 
-Die Funktion liefert ein strukturiertes Ergebnis:
-
-```text
-Address
-Reachable
-RedfishAvailable
-Authenticated
-Vendor
-Product
-RedfishVersion
-SystemsUri
-ManagersUri
-UpdateServiceUri
-Ready
-Error
-```
-
-Ein nicht erreichbares iLO beendet nicht den gesamten Lauf.
-
-Stattdessen wird beispielsweise zurückgegeben:
-
-```text
-Reachable : False
-Ready     : False
-Error     : <Verbindungsfehler>
-```
-
-Timeouts wurden ebenfalls getestet.
+Ein einzelnes nicht erreichbares iLO beendet nicht den gesamten Discovery-Lauf.
 
 ---
 
 ### Get-iLOSystemInfo.ps1
 
 Status: Implementiert und getestet
-
-Die Funktion verwendet den von Redfish veröffentlichten Systems-Endpunkt.
-
-Es wird keine feste URI wie:
-
-```text
-/redfish/v1/Systems/1/
-```
-
-vorausgesetzt.
-
-Stattdessen:
-
-```text
-Systems Collection
-       |
-       v
-Members
-       |
-       v
-@odata.id
-       |
-       v
-System Resource
-```
 
 Ausgelesen werden derzeit:
 
@@ -431,16 +419,7 @@ Ausgelesen werden derzeit:
 - Power State
 - BIOS-Version
 
-Beispiel:
-
-```powershell
-$SystemInfo = Get-iLOSystemInfo `
-    -Address "ilo-server01.example.local" `
-    -Credential $Credential `
-    -SystemsUri $Connection.SystemsUri `
-    -SkipCertificateCheck `
-    -Verbose
-```
+Die Redfish-Systemressource wird dynamisch über die Systems Collection ermittelt.
 
 ---
 
@@ -479,85 +458,45 @@ Ausgelesen werden unter anderem:
 - Anzahl Firmware-Komponenten
 - Firmwareinventar
 
-Das Firmwareinventar enthält pro Komponente:
-
-```text
-Name
-Version
-Description
-Updateable
-Uri
-```
-
-Damit steht die technische Grundlage für einen späteren Ist-/Soll-Vergleich der iLO-Firmware bereit.
+Das Firmwareinventar bildet die Grundlage für den Ist-/Soll-Vergleich in v0.2.0.
 
 ---
-
-## Aktuell getestete Discovery-Kette
-
-Der bisher getestete Ablauf:
-
-```text
-Credential laden
-      |
-      v
-Redfish Service Root
-      |
-      v
-Connection Test
-      |
-      v
-Systems Collection
-      |
-      v
-Systeminformationen
-      |
-      v
-Managers Collection
-      |
-      v
-iLO-Informationen
-      |
-      v
-UpdateService
-      |
-      v
-FirmwareInventory
-```
-
-Die gesamte bisherige Discovery arbeitet ausschließlich lesend.
-
----
-
-## Geplante Funktionen
 
 ### Write-iLOLog.ps1
 
-Status: Als Nächstes
+Status: Implementiert und getestet
 
-Zentrale Logging-Funktion.
-
-Geplant sind:
+Die zentrale Logging-Funktion unterstützt:
 
 - INFO
+- SUCCESS
 - WARNING
 - ERROR
-- SUCCESS
-- Konsolenausgabe
-- Logdatei
-- strukturierte Laufzeitinformationen
+- farbliche Konsolenausgabe
+- UTF-8-Logdateien
+- optionalen Serverbezug
+- NoConsole-Modus
 
-Credentials und SecureString-Inhalte dürfen nicht protokolliert werden.
+Credentials und SecureString-Inhalte werden nicht protokolliert.
 
 ---
 
+## Hauptskript
+
 ### Update-HPEiLOFirmware.ps1
 
-Status: Integration ausständig
+Status v0.1.0: Implementiert und getestet
 
-Das Hauptskript soll die bereits implementierten Funktionen koordinieren.
+Der aktuelle Discovery-Modus:
 
-Geplanter Discovery-Ablauf:
+```powershell
+.\Update-HPEiLOFirmware.ps1 `
+    -Mode Discovery `
+    -SkipCertificateCheck `
+    -Verbose
+```
+
+Der Ablauf:
 
 ```text
 Funktionen laden
@@ -587,64 +526,166 @@ Ergebnisse sammeln
 Logging
       |
       v
-CSV-Report
+CSV-Abschlussreport
 ```
 
-Ein Fehler auf einem Server darf den gesamten Lauf nicht abbrechen.
+Fehler eines Servers beenden den gesamten Lauf nicht.
 
 ---
 
-## Betriebsarten
+## Discovery-Report
 
-### Discovery
+v0.1.0 erzeugt pro Lauf:
+
+```text
+logs\ilo-discovery_YYYYMMDD_HHMMSS.log
+logs\ilo-discovery_YYYYMMDD_HHMMSS.csv
+```
+
+Der CSV-Report enthält unter anderem:
+
+- Hostname
+- IP-Adresse
+- Status
+- Erreichbarkeit
+- Authentifizierungsstatus
+- Hersteller
+- Produkt
+- Modell
+- Seriennummer
+- SKU
+- UUID
+- Power State
+- BIOS-Version
+- iLO-Modell
+- installierte iLO-Firmware
+- Anzahl FirmwareInventory-Einträge
+- Laufzeit
+- Fehlerbeschreibung
+
+---
+
+## Getestete Discovery-Kette
+
+Der vollständige Ablauf wurde erfolgreich mit mehreren Servereinträgen getestet.
+
+```text
+CSV-Konfiguration
+      |
+      v
+Credentials
+      |
+      v
+Redfish Service Root
+      |
+      v
+Connection Test
+      |
+      v
+Systeminformationen
+      |
+      v
+iLO-Informationen
+      |
+      v
+FirmwareInventory
+      |
+      v
+Logging
+      |
+      v
+CSV-Abschlussreport
+```
+
+Erfolgreiche und nicht erreichbare Server können innerhalb desselben Durchlaufs verarbeitet werden.
+
+Ein Timeout eines einzelnen Systems beendet den Gesamtlauf nicht.
+
+---
+
+# Betriebsarten
+
+## Discovery
+
+Status: Implementiert
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 -Mode Discovery
 ```
 
-Ausschließlich lesender Betrieb.
+Der Discovery-Modus ist vollständig read-only.
 
-### Plan
+---
+
+## Plan
+
+Status: Entwicklung in v0.2.0
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 -Mode Plan
 ```
 
-Geplant:
+Der geplante Ablauf:
 
 ```text
-Installierte iLO-Firmware
-        |
-        v
-Zielversion
-        |
-        v
-Kompatibilitätsprüfung
-        |
-        v
-Ist-/Soll-Vergleich
-        |
-        v
-Update-Plan
+Discovery
+    |
+    v
+Installierte iLO-Version
+    |
+    +--------------------+
+    |                    |
+    v                    v
+Firmwaredatei       Zieldefinition
+    |                    |
+    +---------+----------+
+              |
+              v
+     Kompatibilität prüfen
+              |
+              v
+      Ist-/Soll-Vergleich
+              |
+              v
+         Update-Plan
 ```
 
-Der Plan-Modus führt keine Firmwareänderung durch.
+Der Plan-Modus bleibt vollständig read-only.
 
-### Update
+Mögliche Plan-Statuswerte sollen unter anderem sein:
+
+```text
+CURRENT
+UPDATE
+NEWER_THAN_TARGET
+NOT_APPROVED
+INCOMPATIBLE
+ERROR
+```
+
+Ein Status `UPDATE` bedeutet lediglich, dass technisch eine neuere Zielversion vorhanden ist.
+
+Die tatsächliche Update-Freigabe wird separat über `AllowUpdate` bewertet.
+
+---
+
+## Update
+
+Status: Noch nicht implementiert
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 -Mode Update
 ```
 
-Dieser Modus wird erst implementiert, wenn Discovery und Planning stabil funktionieren.
+Dieser Modus wird erst ab v0.3.0 entwickelt.
 
 Vorgesehener Ablauf:
 
 ```text
-PreCheck
+Update-Plan
     |
     v
-Enabled?
+PreCheck
     |
     v
 AllowUpdate?
@@ -677,17 +718,19 @@ Updates sollen standardmäßig sequenziell stattfinden.
 
 ## Sicherheitsprinzipien
 
-1. Keine Credentials im Quellcode
-2. Keine Credentials in Git
-3. Keine produktiven Serverlisten in Git
-4. Keine Firmwaredateien in Git
-5. Discovery vor Änderungen
-6. Schreibende Funktionen getrennt von lesenden Funktionen
-7. Explizite Update-Freigabe über AllowUpdate
-8. Updates standardmäßig sequenziell
-9. Fehler eines Servers dürfen den gesamten Lauf nicht beenden
-10. Firmwareversion nach Updates erneut überprüfen
-11. Neue Funktionen einzeln testen, bevor sie integriert werden
+- Keine Credentials im Quellcode
+- Keine Credentials in Git
+- Keine produktiven Serverlisten in Git
+- Keine Firmwaredateien in Git
+- Discovery vor Planning
+- Planning vor Update
+- Schreibende Funktionen getrennt von lesenden Funktionen
+- Explizite Update-Freigabe über AllowUpdate
+- Kein automatisches Downgrade
+- Updates standardmäßig sequenziell
+- Fehler eines Servers dürfen den gesamten Lauf nicht beenden
+- Firmwareversion nach einem späteren Update erneut überprüfen
+- Neue Funktionen einzeln testen, bevor sie integriert werden
 
 ---
 
@@ -720,30 +763,30 @@ Integration
 Git-Checkpoint
 ```
 
-Parser-Test am Beispiel einer Funktion:
+Bekannte PowerShell-Fehlerbilder werden vor einem Funktionstest gezielt geprüft.
+
+Dazu gehören insbesondere statische .NET-Aufrufe wie:
 
 ```powershell
-$ScriptPath = (Resolve-Path ".\functions\Get-iLOFirmwareInfo.ps1").Path
-
-$Errors = $null
-$Tokens = $null
-
-[System.Management.Automation.Language.Parser]::ParseFile(
-    $ScriptPath,
-    [ref]$Tokens,
-    [ref]$Errors
-) | Out-Null
-
-$Errors
+[string]::IsNullOrWhiteSpace(...)
+[bool]::TryParse(...)
+[System.Net.IPAddress]::TryParse(...)
+[math]::Round(...)
 ```
-
-Keine Ausgabe von `$Errors` bedeutet, dass keine Parserfehler erkannt wurden.
 
 ---
 
-## Entwicklungsstand
+# Entwicklungsstand
 
-### v0.1.0 - Discovery
+## v0.1.0 - Discovery
+
+Status: Abgeschlossen
+
+Git-Tag:
+
+```text
+v0.1.0
+```
 
 Erledigt:
 
@@ -767,30 +810,57 @@ Erledigt:
 - [x] FirmwareInventory
 - [x] Write-iLOLog.ps1
 - [x] Discovery-Integration in Update-HPEiLOFirmware.ps1
-
-Noch offen:
-
-- [ ] Verarbeitung der vollständigen CSV-Serverliste
-- [ ] Discovery-Abschlussreport
-
----
-
-### v0.2.0 - Planning
-
-Geplant:
-
-- [ ] Firmwaredatei einbinden
-- [ ] Ziel-iLO-Version bestimmen
-- [ ] Ist-/Soll-Vergleich
-- [ ] Kompatibilitätsprüfung
-- [ ] Update-Plan erzeugen
-- [ ] weiterhin keine Firmwareänderung
+- [x] Verarbeitung mehrerer CSV-Server
+- [x] Fehlerisolierung pro Server
+- [x] Discovery-Abschlussreport
+- [x] Git-Checkpoint
+- [x] Git-Tag v0.1.0
 
 ---
 
-### v0.3.0 - Single Server Update
+## v0.2.0 - Planning
 
-Geplant:
+Status: In Entwicklung
+
+Ziel: Vollständige read-only Planung eines späteren iLO-Firmwareupdates.
+
+Offen:
+
+- [ ] Firmware-Zielkonfiguration definieren
+- [ ] config\ilo-firmware-targets.example.csv erstellen
+- [ ] Import-iLOFirmwareTarget.ps1
+- [ ] Firmwaredatei auf Existenz prüfen
+- [ ] SHA-256 der Firmwaredatei ermitteln
+- [ ] Compare-iLOFirmwareVersion.ps1
+- [ ] Versionsnormalisierung implementieren
+- [ ] Versionsvergleich testen
+- [ ] Test-iLOFirmwareCompatibility.ps1
+- [ ] Get-iLOUpdatePlan.ps1
+- [ ] CURRENT erkennen
+- [ ] UPDATE erkennen
+- [ ] NEWER_THAN_TARGET erkennen
+- [ ] AllowUpdate separat bewerten
+- [ ] NOT_APPROVED ausweisen
+- [ ] Planning-Modus in Update-HPEiLOFirmware.ps1 integrieren
+- [ ] Planning-CSV erzeugen
+- [ ] Positiv- und Negativtests
+- [ ] Gesamttest über mehrere Server
+- [ ] Git-Checkpoint v0.2.0
+
+Nicht Bestandteil von v0.2.0:
+
+- [ ] Firmware hochladen
+- [ ] Redfish POST verwenden
+- [ ] Redfish PATCH verwenden
+- [ ] UpdateService verändern
+- [ ] iLO neu starten
+- [ ] Firmware installieren
+
+---
+
+## v0.3.0 - Single Server Update
+
+Status: Geplant
 
 - [ ] Firmware-Upload
 - [ ] Update eines explizit freigegebenen Testservers
@@ -802,9 +872,9 @@ Geplant:
 
 ---
 
-### v0.4.0 - Rollout
+## v0.4.0 - Rollout
 
-Geplant:
+Status: Geplant
 
 - [ ] mehrere Server verarbeiten
 - [ ] sequenzieller Rollout
@@ -815,20 +885,22 @@ Geplant:
 
 ---
 
-## Nächster Schritt
+# Nächster Schritt
 
-Als nächster Baustein wird implementiert:
+v0.1.0 Discovery ist abgeschlossen.
 
-```text
-functions\Write-iLOLog.ps1
-```
+Die Entwicklung wird mit v0.2.0 Planning fortgesetzt.
 
-Danach werden die getesteten Funktionen im Hauptskript:
+Der nächste konkrete Baustein ist die Definition der Firmware-Zielkonfiguration:
 
 ```text
-Update-HPEiLOFirmware.ps1
+config\ilo-firmware-targets.example.csv
 ```
 
-zu einem vollständigen Discovery-Lauf über die Serverliste zusammengeführt.
+Danach folgt:
 
-Erst nach erfolgreichem Abschluss dieser Discovery-Phase wird v0.1.0 als erster vollständiger Stand betrachtet.
+```text
+functions\Import-iLOFirmwareTarget.ps1
+```
+
+v0.2.0 bleibt vollständig read-only und führt keine Änderungen an den HPE iLO Management Controllern durch.
