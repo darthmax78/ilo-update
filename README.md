@@ -6,9 +6,9 @@ Das Projekt verfolgt einen kontrollierten und modularen Ansatz. Komplexere Funkt
 
 > Aktueller Entwicklungsstand: v0.2.0 - Planning
 >
-> v0.1.0 Discovery ist abgeschlossen und als Git-Tag verfügbar.
+> v0.1.0 Discovery ist abgeschlossen und als Git-Tag sowie GitHub Release verfügbar.
 >
-> Auch v0.2.0 bleibt vollständig read-only. Firmware-Updates werden erst in einer späteren Entwicklungsphase implementiert.
+> v0.2.0 erweitert das Projekt um eine vollständige read-only Update-Planung. Firmware-Updates werden weiterhin nicht durchgeführt.
 
 ---
 
@@ -16,7 +16,7 @@ Das Projekt verfolgt einen kontrollierten und modularen Ansatz. Komplexere Funkt
 
 Das Projekt soll die Verwaltung und Aktualisierung mehrerer HPE iLO Management Controller über PowerShell vereinfachen und gleichzeitig einen kontrollierten, nachvollziehbaren Workflow ermöglichen.
 
-Der geplante Gesamtprozess:
+Der Gesamtprozess:
 
 1. Server aus einer zentralen CSV-Datei einlesen
 2. Konfiguration validieren
@@ -25,12 +25,13 @@ Der geplante Gesamtprozess:
 5. Serverinformationen ermitteln
 6. iLO- und Firmwareinformationen ermitteln
 7. Firmware-Zieldefinition laden
-8. Installierte Firmware mit der Zielversion vergleichen
+8. Firmwaredatei und SHA-256 prüfen
 9. Firmware-Kompatibilität prüfen
-10. Update-Plan erzeugen
-11. Server explizit für Updates freigeben
-12. Firmware später sequenziell aktualisieren
-13. Ergebnis verifizieren und protokollieren
+10. Installierte Firmware mit der Zielversion vergleichen
+11. Update-Plan erzeugen
+12. Administrative Freigabe über `AllowUpdate` getrennt bewerten
+13. Firmware in einer späteren Version sequenziell aktualisieren
+14. Ergebnis verifizieren und protokollieren
 
 ---
 
@@ -82,6 +83,7 @@ Vorteile:
 - klare Trennung zwischen Discovery, Planning und Update
 - bekannte funktionierende Stände über Git
 - kontrollierte Erweiterung der Redfish-Funktionen
+- getrennte Bewertung von technischem Updatebedarf und administrativer Freigabe
 
 ---
 
@@ -100,6 +102,8 @@ ilo-update\
 ├── config\
 │   ├── ilo-hosts.example.csv
 │   ├── ilo-hosts.csv
+│   ├── ilo-firmware-targets.example.csv
+│   ├── ilo-firmware-targets.csv
 │   └── ilo-credential.xml
 │
 ├── functions\
@@ -122,7 +126,7 @@ ilo-update\
     └── .gitkeep
 ```
 
-Die zusätzlichen Planning-Funktionen werden im Rahmen von v0.2.0 schrittweise implementiert.
+Produktive Serverlisten, Credentials, Firmwaredateien, lokale Firmware-Zieldefinitionen und Laufzeit-Logs werden nicht im Repository gespeichert.
 
 ---
 
@@ -136,7 +140,7 @@ Die zusätzlichen Planning-Funktionen werden im Rahmen von v0.2.0 schrittweise i
 - Netzwerkzugriff auf die iLO-Management-Schnittstellen
 - HPE ProLiant Server mit Redfish-Unterstützung
 - geeigneter iLO-Benutzer
-- HPE iLO Firmware für spätere Planning- und Update-Funktionen
+- lokale HPE iLO Firmware für Planning und spätere Update-Funktionen
 
 PowerShell-Version prüfen:
 
@@ -177,7 +181,7 @@ config\ilo-hosts.example.csv
 | `Hostname` | Hostname des iLO Management Controllers |
 | `IP` | Management-IP-Adresse |
 | `Enabled` | Server wird vom Skript verarbeitet |
-| `AllowUpdate` | Server ist für einen späteren Firmware-Update ausdrücklich freigegeben |
+| `AllowUpdate` | Administrative Freigabe für einen späteren Firmware-Update |
 
 Für einen späteren Firmware-Update müssen grundsätzlich beide Werte gesetzt sein:
 
@@ -192,38 +196,57 @@ Standardmäßig gilt:
 AllowUpdate=False
 ```
 
-Die Aufnahme eines Servers in die CSV führt dadurch niemals automatisch zu einem Firmware-Update.
+Die Aufnahme eines Servers in die CSV führt niemals automatisch zu einem Firmware-Update.
+
+Im Plan-Modus beeinflusst `AllowUpdate` ausschließlich die Planentscheidung. Es wird weiterhin keine Änderung am iLO durchgeführt.
 
 ---
 
 ## Firmware-Zielkonfiguration
 
-Für v0.2.0 wird die Ziel-Firmware getrennt von der Serverliste definiert.
+Die Ziel-Firmware wird getrennt von der Serverliste definiert.
 
-Geplant ist:
+Produktive lokale Datei:
 
 ```text
 config\ilo-firmware-targets.csv
 ```
 
-Beispielstruktur:
+Vorlage im Repository:
+
+```text
+config\ilo-firmware-targets.example.csv
+```
+
+Struktur:
 
 ```csv
 iLOGeneration,TargetVersion,FirmwareFile,Enabled
-iLO 5,3.xx,ilo5_xxx.bin,True
+iLO 5,3.30,ilo5_330.bin,True
 ```
 
-Die Details werden im Rahmen von v0.2.0 implementiert und getestet.
+Die Werte im Beispiel dienen nur zur Darstellung der Struktur und stellen keine Empfehlung für eine bestimmte HPE Firmwareversion dar.
 
-Die Trennung zwischen Serverliste und Firmware-Zieldefinition verhindert, dass dieselbe Zielversion für viele Server mehrfach gepflegt werden muss.
+### Felder
 
-Die Zieldefinition soll später mindestens enthalten:
+| Feld | Bedeutung |
+|---|---|
+| `iLOGeneration` | Ziel-iLO-Generation, zum Beispiel `iLO 5` |
+| `TargetVersion` | gewünschte Firmware-Zielversion |
+| `FirmwareFile` | Dateiname der lokalen Firmwaredatei |
+| `Enabled` | Zieldefinition ist für Planning aktiviert |
 
-- iLO-Generation
-- Zielversion
-- Firmwaredatei
-- Aktivierungsstatus
-- SHA-256-Prüfsumme der verwendeten Firmwaredatei
+Die Funktion `Import-iLOFirmwareTarget.ps1` prüft:
+
+- Zielkonfiguration vorhanden
+- Pflichtfelder vorhanden
+- gültige iLO-Generation
+- gültige Zielversion
+- Firmwaredateiname
+- `Enabled` als Boolean
+- Firmwaredatei vorhanden
+- SHA-256 der Firmwaredatei
+- doppelte iLO-Generationen
 
 Firmwaredateien selbst werden nicht in Git gespeichert.
 
@@ -287,6 +310,9 @@ config/*.xml
 # Productive server inventory
 config/ilo-hosts.csv
 
+# Productive firmware target configuration
+config/ilo-firmware-targets.csv
+
 # HPE firmware packages
 firmware/*.bin
 firmware/*.fwpkg
@@ -313,14 +339,15 @@ Folgende Dateien dürfen nicht Bestandteil eines Commits sein:
 
 ```text
 config\ilo-hosts.csv
+config\ilo-firmware-targets.csv
 config\ilo-credential.xml
 ```
 
 ---
 
-## Implementierte Funktionen
+# Implementierte Funktionen
 
-### Import-iLOConfiguration.ps1
+## Import-iLOConfiguration.ps1
 
 Status: Implementiert und getestet
 
@@ -339,7 +366,7 @@ Aufgaben:
 
 ---
 
-### Import-iLOCredential.ps1
+## Import-iLOCredential.ps1
 
 Status: Implementiert und getestet
 
@@ -354,7 +381,7 @@ Aufgaben:
 
 ---
 
-### Invoke-iLORedfishRequest.ps1
+## Invoke-iLORedfishRequest.ps1
 
 Status: Implementiert und getestet
 
@@ -366,7 +393,7 @@ Der aktuelle Entwicklungsstand unterstützt ausschließlich:
 HTTP GET
 ```
 
-Damit sind die bisherigen Entwicklungsstände technisch read-only.
+Damit sind v0.1.0 und v0.2.0 technisch read-only.
 
 Implementiert sind:
 
@@ -382,7 +409,7 @@ Implementiert sind:
 
 ---
 
-### Test-iLOConnection.ps1
+## Test-iLOConnection.ps1
 
 Status: Implementiert und getestet
 
@@ -398,15 +425,15 @@ Die Funktion prüft:
 - Managers-Endpunkt
 - UpdateService-Endpunkt
 
-Ein einzelnes nicht erreichbares iLO beendet nicht den gesamten Discovery-Lauf.
+Ein einzelnes nicht erreichbares iLO beendet nicht den gesamten Lauf.
 
 ---
 
-### Get-iLOSystemInfo.ps1
+## Get-iLOSystemInfo.ps1
 
 Status: Implementiert und getestet
 
-Ausgelesen werden derzeit:
+Ausgelesen werden:
 
 - System URI
 - Name
@@ -423,7 +450,7 @@ Die Redfish-Systemressource wird dynamisch über die Systems Collection ermittel
 
 ---
 
-### Get-iLOFirmwareInfo.ps1
+## Get-iLOFirmwareInfo.ps1
 
 Status: Implementiert und getestet
 
@@ -458,15 +485,13 @@ Ausgelesen werden unter anderem:
 - Anzahl Firmware-Komponenten
 - Firmwareinventar
 
-Das Firmwareinventar bildet die Grundlage für den Ist-/Soll-Vergleich in v0.2.0.
-
 ---
 
-### Write-iLOLog.ps1
+## Write-iLOLog.ps1
 
 Status: Implementiert und getestet
 
-Die zentrale Logging-Funktion unterstützt:
+Unterstützt:
 
 - INFO
 - SUCCESS
@@ -481,61 +506,194 @@ Credentials und SecureString-Inhalte werden nicht protokolliert.
 
 ---
 
-## Hauptskript
+## Import-iLOFirmwareTarget.ps1
 
-### Update-HPEiLOFirmware.ps1
+Status: Implementiert und getestet
 
-Status v0.1.0: Implementiert und getestet
+Die Funktion lädt und validiert die Firmware-Zieldefinition.
 
-Der aktuelle Discovery-Modus:
+Geprüft werden unter anderem:
+
+- CSV-Struktur
+- iLO-Generation
+- Zielversion
+- Firmwaredateiname
+- Enabled
+- Firmwaredatei vorhanden
+- SHA-256
+- doppelte Zieldefinitionen
+
+Die Funktion verändert weder Firmwaredateien noch iLO-Systeme.
+
+---
+
+## Compare-iLOFirmwareVersion.ps1
+
+Status: Implementiert und getestet
+
+Die Funktion normalisiert und vergleicht Firmwareversionen semantisch.
+
+Beispiel:
+
+```text
+InstalledVersion : 3.22 Sep 21 2026
+TargetVersion    : 3.30
+
+InstalledNormalized : 3.22
+TargetNormalized    : 3.30
+VersionStatus       : UPDATE
+```
+
+Unterstützte Ergebnisse:
+
+```text
+UPDATE
+CURRENT
+NEWER_THAN_TARGET
+```
+
+Der Vergleich erfolgt über `System.Version` und nicht als Stringvergleich.
+
+Ein automatisches Downgrade wird nicht abgeleitet.
+
+---
+
+## Test-iLOFirmwareCompatibility.ps1
+
+Status: Implementiert und getestet
+
+Die Funktion prüft die grundsätzliche technische Verwendbarkeit eines Firmware-Targets für ein erkanntes iLO.
+
+Unter anderem werden geprüft:
+
+- Target aktiviert
+- iLO-Generation
+- Zielversion
+- Firmwaredatei vorhanden
+- SHA-256 vorhanden und gültig
+- erkannte iLO-Generation entspricht dem Target
+
+Mögliche Ergebnisse sind unter anderem:
+
+```text
+COMPATIBLE
+TARGET_DISABLED
+WRONG_ILO_GENERATION
+FIRMWARE_FILE_NOT_FOUND
+FIRMWARE_HASH_MISSING
+FIRMWARE_HASH_INVALID
+```
+
+`AllowUpdate` und der eigentliche Versionsvergleich gehören bewusst nicht zu dieser Funktion.
+
+---
+
+## Get-iLOUpdatePlan.ps1
+
+Status: Implementiert und getestet
+
+Die Funktion kombiniert:
+
+```text
+Firmware-Discovery
+        +
+Firmware-Target
+        +
+Compatibility
+        +
+Versionsvergleich
+        +
+AllowUpdate
+        |
+        v
+Planentscheidung
+```
+
+Die technische Updateentscheidung und die administrative Freigabe bleiben getrennt.
+
+Mögliche PlanStatus-Werte:
+
+```text
+APPROVED
+NOT_APPROVED
+CURRENT
+NEWER_THAN_TARGET
+INCOMPATIBLE
+ERROR
+```
+
+### Bedeutung
+
+`APPROVED`
+
+Ein Update ist technisch erforderlich, kompatibel und über `AllowUpdate=True` administrativ freigegeben.
+
+`NOT_APPROVED`
+
+Ein Update ist technisch erforderlich und kompatibel, aber `AllowUpdate=False`.
+
+`CURRENT`
+
+Die installierte Version entspricht der Zielversion.
+
+`NEWER_THAN_TARGET`
+
+Die installierte Firmware ist neuer als das konfigurierte Target. Es wird kein Downgrade geplant.
+
+`INCOMPATIBLE`
+
+Das Firmware-Target passt technisch nicht zum erkannten iLO.
+
+`ERROR`
+
+Der Plan kann aufgrund einer fehlerhaften Discovery oder nicht auswertbarer Daten nicht erstellt werden.
+
+Auch `APPROVED` führt in v0.2.0 zu keinerlei Änderung am iLO.
+
+---
+
+# Hauptskript
+
+## Update-HPEiLOFirmware.ps1
+
+Status: Discovery implementiert, Planning implementiert und im Multi-Server-Lauf getestet
+
+Unterstützte Modi:
+
+```text
+Discovery
+Plan
+```
+
+### Discovery
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 `
     -Mode Discovery `
     -SkipCertificateCheck `
-    -Verbose
+    -TimeoutSec 5
 ```
 
-Der Ablauf:
+### Planning
 
-```text
-Funktionen laden
-      |
-      v
-Konfiguration laden
-      |
-      v
-Credentials laden
-      |
-      v
-Enabled-Server auswählen
-      |
-      v
-Server sequenziell verarbeiten
-      |
-      +-- Connection Test
-      |
-      +-- System Info
-      |
-      +-- Firmware Info
-      |
-      v
-Ergebnisse sammeln
-      |
-      v
-Logging
-      |
-      v
-CSV-Abschlussreport
+```powershell
+.\Update-HPEiLOFirmware.ps1 `
+    -Mode Plan `
+    -SkipCertificateCheck `
+    -TimeoutSec 5
 ```
 
-Fehler eines Servers beenden den gesamten Lauf nicht.
+Der Discovery-Modus aus v0.1.0 wurde nach der Erweiterung erneut erfolgreich als Regressionstest ausgeführt.
+
+Der Plan-Modus führt dieselbe Live-Discovery aus und erzeugt anschließend pro erfolgreich erkanntem iLO eine read-only Planentscheidung.
+
+Ein Fehler auf einem Server beendet weder Discovery noch Planning für die übrigen Server.
 
 ---
 
 ## Discovery-Report
 
-v0.1.0 erzeugt pro Lauf:
+Der Discovery-Modus erzeugt:
 
 ```text
 logs\ilo-discovery_YYYYMMDD_HHMMSS.log
@@ -565,9 +723,44 @@ Der CSV-Report enthält unter anderem:
 
 ---
 
-## Getestete Discovery-Kette
+## Planning-Report
 
-Der vollständige Ablauf wurde erfolgreich mit mehreren Servereinträgen getestet.
+Der Plan-Modus erzeugt:
+
+```text
+logs\ilo-plan_YYYYMMDD_HHMMSS.log
+logs\ilo-plan_YYYYMMDD_HHMMSS.csv
+```
+
+Der Planning-Report enthält unter anderem:
+
+- Hostname
+- IP-Adresse
+- DiscoveryStatus
+- ManagerModel
+- installierte Firmwareversion
+- normalisierte installierte Version
+- TargetGeneration
+- TargetVersion
+- normalisierte Zielversion
+- FirmwareFile
+- FirmwarePath
+- FirmwareSHA256
+- TargetEnabled
+- FirmwareExists
+- Compatible
+- CompatibilityStatus
+- VersionComparison
+- VersionStatus
+- UpdateRequired
+- AllowUpdate
+- UpdateApproved
+- PlanStatus
+- Reason
+
+---
+
+## Getestete Discovery-Kette
 
 ```text
 CSV-Konfiguration
@@ -597,9 +790,67 @@ Logging
 CSV-Abschlussreport
 ```
 
+Der vollständige Ablauf wurde mit mehreren Servereinträgen getestet.
+
 Erfolgreiche und nicht erreichbare Server können innerhalb desselben Durchlaufs verarbeitet werden.
 
 Ein Timeout eines einzelnen Systems beendet den Gesamtlauf nicht.
+
+---
+
+## Getestete Planning-Kette
+
+```text
+CSV-Konfiguration
+      |
+      v
+Live Discovery
+      |
+      v
+iLO-Generation und Ist-Version
+      |
+      v
+Firmware-Zieldefinition
+      |
+      v
+Firmwaredatei und SHA-256
+      |
+      v
+Kompatibilitätsprüfung
+      |
+      v
+Semantischer Versionsvergleich
+      |
+      v
+AllowUpdate
+      |
+      v
+PlanStatus
+      |
+      v
+Planning-CSV
+```
+
+Der vollständige Plan-Modus wurde mit mehreren Servern getestet.
+
+Im aktuellen integrierten Test ergaben sich unter anderem:
+
+```text
+3.22 -> 3.30
+AllowUpdate=False
+VersionStatus=UPDATE
+PlanStatus=NOT_APPROVED
+```
+
+Ein nicht erreichbares System wurde als:
+
+```text
+PlanStatus=ERROR
+```
+
+ausgewiesen, ohne den Gesamtlauf abzubrechen.
+
+Die verwendete Zielversion und Test-Firmwaredatei dienen ausschließlich dem Funktionstest des Planning-Workflows.
 
 ---
 
@@ -607,7 +858,7 @@ Ein Timeout eines einzelnen Systems beendet den Gesamtlauf nicht.
 
 ## Discovery
 
-Status: Implementiert
+Status: Implementiert und getestet
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 -Mode Discovery
@@ -619,13 +870,13 @@ Der Discovery-Modus ist vollständig read-only.
 
 ## Plan
 
-Status: Entwicklung in v0.2.0
+Status: Implementiert und im Multi-Server-Test erfolgreich
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 -Mode Plan
 ```
 
-Der geplante Ablauf:
+Ablauf:
 
 ```text
 Discovery
@@ -647,25 +898,40 @@ Firmwaredatei       Zieldefinition
       Ist-/Soll-Vergleich
               |
               v
+        AllowUpdate
+              |
+              v
          Update-Plan
 ```
 
-Der Plan-Modus bleibt vollständig read-only.
+Der Plan-Modus ist vollständig read-only.
 
-Mögliche Plan-Statuswerte sollen unter anderem sein:
+### VersionStatus
 
 ```text
 CURRENT
 UPDATE
 NEWER_THAN_TARGET
+```
+
+### PlanStatus
+
+```text
+APPROVED
 NOT_APPROVED
+CURRENT
+NEWER_THAN_TARGET
 INCOMPATIBLE
 ERROR
 ```
 
-Ein Status `UPDATE` bedeutet lediglich, dass technisch eine neuere Zielversion vorhanden ist.
+`VersionStatus` beschreibt den technischen Versionszustand.
 
-Die tatsächliche Update-Freigabe wird separat über `AllowUpdate` bewertet.
+`AllowUpdate` beschreibt die administrative Freigabe.
+
+`PlanStatus` führt beide Informationen zu einer read-only Planentscheidung zusammen.
+
+Auch `PlanStatus=APPROVED` löst in v0.2.0 keinerlei Firmwareänderung aus.
 
 ---
 
@@ -721,16 +987,19 @@ Updates sollen standardmäßig sequenziell stattfinden.
 - Keine Credentials im Quellcode
 - Keine Credentials in Git
 - Keine produktiven Serverlisten in Git
+- Keine produktiven Firmware-Zieldefinitionen in Git
 - Keine Firmwaredateien in Git
 - Discovery vor Planning
 - Planning vor Update
 - Schreibende Funktionen getrennt von lesenden Funktionen
 - Explizite Update-Freigabe über AllowUpdate
+- Updatebedarf und Updatefreigabe werden getrennt bewertet
 - Kein automatisches Downgrade
 - Updates standardmäßig sequenziell
 - Fehler eines Servers dürfen den gesamten Lauf nicht beenden
 - Firmwareversion nach einem späteren Update erneut überprüfen
 - Neue Funktionen einzeln testen, bevor sie integriert werden
+- v0.1.0 und v0.2.0 verwenden ausschließlich Redfish GET
 
 ---
 
@@ -760,6 +1029,9 @@ Negativtest
 Integration
       |
       v
+Regressionstest
+      |
+      v
 Git-Checkpoint
 ```
 
@@ -768,10 +1040,33 @@ Bekannte PowerShell-Fehlerbilder werden vor einem Funktionstest gezielt geprüft
 Dazu gehören insbesondere statische .NET-Aufrufe wie:
 
 ```powershell
-[string]::IsNullOrWhiteSpace(...)
-[bool]::TryParse(...)
+:IsNullOrWhiteSpace(...)
+:TryParse(...)
 [System.Net.IPAddress]::TryParse(...)
-[math]::Round(...)
+:Round(...)
+```
+
+Vor Integrationsläufen wird das Hauptskript zusätzlich mit dem PowerShell-Parser geprüft:
+
+```powershell
+$ScriptPath = (Resolve-Path ".\Update-HPEiLOFirmware.ps1").Path
+
+$Errors = $null
+$Tokens = $null
+
+[System.Management.Automation.Language.Parser]::ParseFile(
+    $ScriptPath,
+    [ref]$Tokens,
+    [ref]$Errors
+) | Out-Null
+
+$Errors.Count
+```
+
+Erwartetes Ergebnis:
+
+```text
+0
 ```
 
 ---
@@ -780,7 +1075,7 @@ Dazu gehören insbesondere statische .NET-Aufrufe wie:
 
 ## v0.1.0 - Discovery
 
-Status: Abgeschlossen
+Status: Abgeschlossen und veröffentlicht
 
 Git-Tag:
 
@@ -815,37 +1110,50 @@ Erledigt:
 - [x] Discovery-Abschlussreport
 - [x] Git-Checkpoint
 - [x] Git-Tag v0.1.0
+- [x] GitHub Release v0.1.0
 
 ---
 
 ## v0.2.0 - Planning
 
-Status: In Entwicklung
+Status: Funktional abgeschlossen, Release-Vorbereitung
 
 Ziel: Vollständige read-only Planung eines späteren iLO-Firmwareupdates.
 
+Erledigt:
+
+- [x] Firmware-Zielkonfiguration definieren
+- [x] config\ilo-firmware-targets.example.csv erstellen
+- [x] Import-iLOFirmwareTarget.ps1
+- [x] Firmwaredatei auf Existenz prüfen
+- [x] SHA-256 der Firmwaredatei ermitteln
+- [x] Compare-iLOFirmwareVersion.ps1
+- [x] Versionsnormalisierung implementieren
+- [x] Versionsvergleich testen
+- [x] CURRENT erkennen
+- [x] UPDATE erkennen
+- [x] NEWER_THAN_TARGET erkennen
+- [x] Test-iLOFirmwareCompatibility.ps1
+- [x] Get-iLOUpdatePlan.ps1
+- [x] AllowUpdate separat bewerten
+- [x] NOT_APPROVED ausweisen
+- [x] APPROVED ausweisen
+- [x] Planning-Modus in Update-HPEiLOFirmware.ps1 integrieren
+- [x] Planning-CSV erzeugen
+- [x] Discovery-Regressionslauf nach Planning-Integration
+- [x] Positiv- und Negativtests
+- [x] Gesamttest über mehrere Server
+- [x] Timeout- und Fehlerfall im integrierten Planning
+- [x] NOT_APPROVED Ende-zu-Ende getestet
+- [x] APPROVED Ende-zu-Ende getestet
+- [x] bestätigt, dass APPROVED keine Änderung am iLO auslöst
+- [x] README für v0.2.0 aktualisiert
+
 Offen:
 
-- [ ] Firmware-Zielkonfiguration definieren
-- [ ] config\ilo-firmware-targets.example.csv erstellen
-- [ ] Import-iLOFirmwareTarget.ps1
-- [ ] Firmwaredatei auf Existenz prüfen
-- [ ] SHA-256 der Firmwaredatei ermitteln
-- [ ] Compare-iLOFirmwareVersion.ps1
-- [ ] Versionsnormalisierung implementieren
-- [ ] Versionsvergleich testen
-- [ ] Test-iLOFirmwareCompatibility.ps1
-- [ ] Get-iLOUpdatePlan.ps1
-- [ ] CURRENT erkennen
-- [ ] UPDATE erkennen
-- [ ] NEWER_THAN_TARGET erkennen
-- [ ] AllowUpdate separat bewerten
-- [ ] NOT_APPROVED ausweisen
-- [ ] Planning-Modus in Update-HPEiLOFirmware.ps1 integrieren
-- [ ] Planning-CSV erzeugen
-- [ ] Positiv- und Negativtests
-- [ ] Gesamttest über mehrere Server
 - [ ] Git-Checkpoint v0.2.0
+- [ ] Git-Tag v0.2.0
+- [ ] GitHub Release v0.2.0
 
 Nicht Bestandteil von v0.2.0:
 
@@ -856,19 +1164,20 @@ Nicht Bestandteil von v0.2.0:
 - [ ] iLO neu starten
 - [ ] Firmware installieren
 
----
-
 ## v0.3.0 - Single Server Update
 
 Status: Geplant
 
 - [ ] Firmware-Upload
+- [ ] PreChecks für schreibenden Modus
+- [ ] Update nur bei PlanStatus APPROVED
 - [ ] Update eines explizit freigegebenen Testservers
 - [ ] Update-Status überwachen
 - [ ] iLO-Neustart erkennen
 - [ ] Wiedererreichbarkeit prüfen
 - [ ] Firmwareversion erneut auslesen
 - [ ] Update verifizieren
+- [ ] Fehler- und Recovery-Szenarien testen
 
 ---
 
@@ -887,20 +1196,27 @@ Status: Geplant
 
 # Nächster Schritt
 
-v0.1.0 Discovery ist abgeschlossen.
+Die Discovery- und Planning-Kette ist integriert und im Multi-Server-Lauf erfolgreich getestet.
 
-Die Entwicklung wird mit v0.2.0 Planning fortgesetzt.
-
-Der nächste konkrete Baustein ist die Definition der Firmware-Zielkonfiguration:
+Vor Abschluss von v0.2.0 wird noch ein vollständiger Ende-zu-Ende-Test für:
 
 ```text
-config\ilo-firmware-targets.example.csv
+VersionStatus=UPDATE
+AllowUpdate=True
+PlanStatus=APPROVED
 ```
 
-Danach folgt:
+durchgeführt.
+
+Dabei muss bestätigt werden, dass auch `APPROVED` im Plan-Modus ausschließlich eine read-only Planentscheidung darstellt und keinerlei Änderung am HPE iLO auslöst.
+
+Anschließend folgen:
 
 ```text
-functions\Import-iLOFirmwareTarget.ps1
+README final prüfen
+Git-Checkpoint v0.2.0
+Git-Tag v0.2.0
+GitHub Release v0.2.0
 ```
 
-v0.2.0 bleibt vollständig read-only und führt keine Änderungen an den HPE iLO Management Controllern durch.
+Erst danach beginnt v0.3.0 mit den ersten bewusst schreibenden Firmwareoperationen.

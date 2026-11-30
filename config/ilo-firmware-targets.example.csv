@@ -1,0 +1,2 @@
+iLOGeneration,TargetVersion,FirmwareFile,Enabled
+iLO 5,3.30,ilo5_330.bin,True
