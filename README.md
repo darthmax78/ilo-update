@@ -765,11 +765,11 @@ Erledigt:
 - [x] Get-iLOFirmwareInfo.ps1
 - [x] Firmware Discovery gegen realen DL380
 - [x] FirmwareInventory
+- [x] Write-iLOLog.ps1
+- [x] Discovery-Integration in Update-HPEiLOFirmware.ps1
 
 Noch offen:
 
-- [ ] Write-iLOLog.ps1
-- [ ] Discovery-Integration in Update-HPEiLOFirmware.ps1
 - [ ] Verarbeitung der vollständigen CSV-Serverliste
 - [ ] Discovery-Abschlussreport
 
