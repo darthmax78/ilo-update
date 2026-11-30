@@ -747,31 +747,31 @@ Keine Ausgabe von `$Errors` bedeutet, dass keine Parserfehler erkannt wurden.
 
 Erledigt:
 
-[x] Projektstruktur
-[x] .gitignore
-[x] Credential-Initialisierung
-[x] Git-Schutz für Credentials
-[x] CSV-Struktur
-[x] Import-iLOConfiguration.ps1
-[x] Import-iLOCredential.ps1
-[x] Invoke-iLORedfishRequest.ps1
-[x] Redfish GET gegen reales iLO
-[x] HTTP- und Timeout-Fehlerbehandlung
-[x] Test-iLOConnection.ps1
-[x] positiver Connection-Test
-[x] negativer Connection- und Timeout-Test
-[x] Get-iLOSystemInfo.ps1
-[x] System Discovery gegen realen DL380
-[x] Get-iLOFirmwareInfo.ps1
-[x] Firmware Discovery gegen realen DL380
-[x] FirmwareInventory
+- [x] Projektstruktur
+- [x] .gitignore
+- [x] Credential-Initialisierung
+- [x] Git-Schutz für Credentials
+- [x] CSV-Struktur
+- [x] Import-iLOConfiguration.ps1
+- [x] Import-iLOCredential.ps1
+- [x] Invoke-iLORedfishRequest.ps1
+- [x] Redfish GET gegen reales iLO
+- [x] HTTP- und Timeout-Fehlerbehandlung
+- [x] Test-iLOConnection.ps1
+- [x] positiver Connection-Test
+- [x] negativer Connection- und Timeout-Test
+- [x] Get-iLOSystemInfo.ps1
+- [x] System Discovery gegen realen DL380
+- [x] Get-iLOFirmwareInfo.ps1
+- [x] Firmware Discovery gegen realen DL380
+- [x] FirmwareInventory
 
 Noch offen:
 
-[ ] Write-iLOLog.ps1
-[ ] Discovery-Integration in Update-HPEiLOFirmware.ps1
-[ ] Verarbeitung der vollständigen CSV-Serverliste
-[ ] Discovery-Abschlussreport
+- [ ] Write-iLOLog.ps1
+- [ ] Discovery-Integration in Update-HPEiLOFirmware.ps1
+- [ ] Verarbeitung der vollständigen CSV-Serverliste
+- [ ] Discovery-Abschlussreport
 
 ---
 
@@ -779,12 +779,12 @@ Noch offen:
 
 Geplant:
 
-[ ] Firmwaredatei einbinden
-[ ] Ziel-iLO-Version bestimmen
-[ ] Ist-/Soll-Vergleich
-[ ] Kompatibilitätsprüfung
-[ ] Update-Plan erzeugen
-[ ] weiterhin keine Firmwareänderung
+- [ ] Firmwaredatei einbinden
+- [ ] Ziel-iLO-Version bestimmen
+- [ ] Ist-/Soll-Vergleich
+- [ ] Kompatibilitätsprüfung
+- [ ] Update-Plan erzeugen
+- [ ] weiterhin keine Firmwareänderung
 
 ---
 
@@ -792,13 +792,13 @@ Geplant:
 
 Geplant:
 
-[ ] Firmware-Upload
-[ ] Update eines explizit freigegebenen Testservers
-[ ] Update-Status überwachen
-[ ] iLO-Neustart erkennen
-[ ] Wiedererreichbarkeit prüfen
-[ ] Firmwareversion erneut auslesen
-[ ] Update verifizieren
+- [ ] Firmware-Upload
+- [ ] Update eines explizit freigegebenen Testservers
+- [ ] Update-Status überwachen
+- [ ] iLO-Neustart erkennen
+- [ ] Wiedererreichbarkeit prüfen
+- [ ] Firmwareversion erneut auslesen
+- [ ] Update verifizieren
 
 ---
 
@@ -806,12 +806,12 @@ Geplant:
 
 Geplant:
 
-[ ] mehrere Server verarbeiten
-[ ] sequenzieller Rollout
-[ ] Fehlerbehandlung
-[ ] Retry
-[ ] Resume
-[ ] Abschlussreport
+- [ ] mehrere Server verarbeiten
+- [ ] sequenzieller Rollout
+- [ ] Fehlerbehandlung
+- [ ] Retry
+- [ ] Resume
+- [ ] Abschlussreport
 
 ---
 
