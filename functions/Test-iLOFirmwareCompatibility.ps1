@@ -19,7 +19,9 @@ function Test-iLOFirmwareCompatibility {
         - Target-iLO-Generation vorhanden
         - Zielversion vorhanden
         - Firmwaredatei vorhanden
-        - SHA-256 vorhanden
+        - offizieller ExpectedSHA256 vorhanden und gültig
+        - lokal berechneter FirmwareSHA256 vorhanden und gültig
+        - Hersteller-Hash und lokaler Hash stimmen überein
         - iLO-Generation stimmt mit dem Target überein
 
         Die Funktion führt keinen Versionsvergleich durch.
@@ -36,7 +38,7 @@ function Test-iLOFirmwareCompatibility {
         Installierte iLO-Firmwareversion.
 
         Beispiel:
-        3.22
+        3.22 Sep 21 2026
 
     .PARAMETER Target
         Von Import-iLOFirmwareTarget erzeugtes Target-Objekt.
@@ -49,20 +51,6 @@ function Test-iLOFirmwareCompatibility {
 
     .OUTPUTS
         PSCustomObject
-
-        Eigenschaften:
-        - ManagerModel
-        - InstalledVersion
-        - TargetGeneration
-        - TargetVersion
-        - FirmwareFile
-        - FirmwarePath
-        - FirmwareSHA256
-        - TargetEnabled
-        - FirmwareExists
-        - Compatible
-        - CompatibilityStatus
-        - Reason
     #>
 
     [CmdletBinding()]
@@ -87,11 +75,11 @@ function Test-iLOFirmwareCompatibility {
     # ------------------------------------------------------------
 
     if ([string]::IsNullOrWhiteSpace($ManagerModel)) {
-        throw "Das erkannte iLO ManagerModel darf nicht leer sein."
+        throw 'Das erkannte iLO ManagerModel darf nicht leer sein.'
     }
 
     if ([string]::IsNullOrWhiteSpace($InstalledVersion)) {
-        throw "Die installierte iLO-Firmwareversion darf nicht leer sein."
+        throw 'Die installierte iLO-Firmwareversion darf nicht leer sein.'
     }
 
     $ManagerModel = $ManagerModel.Trim()
@@ -107,15 +95,15 @@ function Test-iLOFirmwareCompatibility {
         'FirmwareFile'
         'FirmwarePath'
         'FirmwareExists'
+        'ExpectedSHA256'
         'FirmwareSHA256'
+        'HashVerified'
         'Enabled'
     )
 
     foreach ($PropertyName in $RequiredTargetProperties) {
 
-        if (
-            $Target.PSObject.Properties.Name -notcontains $PropertyName
-        ) {
+        if ($Target.PSObject.Properties.Name -notcontains $PropertyName) {
             throw "Dem Firmware-Target fehlt die erforderliche Eigenschaft '$PropertyName'."
         }
     }
@@ -128,7 +116,9 @@ function Test-iLOFirmwareCompatibility {
     $TargetVersion = [string]$Target.TargetVersion
     $FirmwareFile = [string]$Target.FirmwareFile
     $FirmwarePath = [string]$Target.FirmwarePath
+    $ExpectedSHA256 = [string]$Target.ExpectedSHA256
     $FirmwareSHA256 = [string]$Target.FirmwareSHA256
+    $HashVerified = [bool]$Target.HashVerified
     $TargetEnabled = [bool]$Target.Enabled
     $FirmwareExists = [bool]$Target.FirmwareExists
 
@@ -148,8 +138,12 @@ function Test-iLOFirmwareCompatibility {
         $FirmwarePath = $FirmwarePath.Trim()
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSHA256)) {
+        $ExpectedSHA256 = $ExpectedSHA256.Trim().ToUpperInvariant()
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($FirmwareSHA256)) {
-        $FirmwareSHA256 = $FirmwareSHA256.Trim()
+        $FirmwareSHA256 = $FirmwareSHA256.Trim().ToUpperInvariant()
     }
 
     # ------------------------------------------------------------
@@ -163,7 +157,9 @@ function Test-iLOFirmwareCompatibility {
         TargetVersion       = $TargetVersion
         FirmwareFile        = $FirmwareFile
         FirmwarePath        = $FirmwarePath
+        ExpectedSHA256      = $ExpectedSHA256
         FirmwareSHA256      = $FirmwareSHA256
+        HashVerified        = $HashVerified
         TargetEnabled       = $TargetEnabled
         FirmwareExists      = $FirmwareExists
         Compatible          = $false
@@ -219,6 +215,14 @@ function Test-iLOFirmwareCompatibility {
         return [PSCustomObject]$Result
     }
 
+    if ([string]::IsNullOrWhiteSpace($FirmwarePath)) {
+
+        $Result.CompatibilityStatus = 'FIRMWARE_PATH_MISSING'
+        $Result.Reason = "Das Firmware-Target für '$TargetGeneration' enthält keinen Firmwarepfad."
+
+        return [PSCustomObject]$Result
+    }
+
     if (-not $FirmwareExists) {
 
         $Result.CompatibilityStatus = 'FIRMWARE_FILE_NOT_FOUND'
@@ -228,21 +232,64 @@ function Test-iLOFirmwareCompatibility {
     }
 
     # ------------------------------------------------------------
-    # 9. SHA-256 prüfen
+    # 9. Hersteller- und Planning-Hash prüfen
     # ------------------------------------------------------------
 
-    if ([string]::IsNullOrWhiteSpace($FirmwareSHA256)) {
+    if ([string]::IsNullOrWhiteSpace($ExpectedSHA256)) {
 
-        $Result.CompatibilityStatus = 'FIRMWARE_HASH_MISSING'
-        $Result.Reason = "Für die Firmwaredatei '$FirmwareFile' ist kein SHA-256 vorhanden."
+        $Result.CompatibilityStatus = 'EXPECTED_HASH_MISSING'
+        $Result.Reason = "Für die Firmwaredatei '$FirmwareFile' fehlt der offizielle ExpectedSHA256."
 
         return [PSCustomObject]$Result
     }
 
-    if ($FirmwareSHA256 -notmatch '^[A-Fa-f0-9]{64}$') {
+    if ($ExpectedSHA256 -notmatch '^[A-F0-9]{64}$') {
+
+        $Result.CompatibilityStatus = 'EXPECTED_HASH_INVALID'
+        $Result.Reason = "Der offizielle ExpectedSHA256 der Firmwaredatei '$FirmwareFile' ist ungültig."
+
+        return [PSCustomObject]$Result
+    }
+
+    if ([string]::IsNullOrWhiteSpace($FirmwareSHA256)) {
+
+        $Result.CompatibilityStatus = 'FIRMWARE_HASH_MISSING'
+        $Result.Reason = "Für die Firmwaredatei '$FirmwareFile' fehlt der lokal berechnete SHA-256."
+
+        return [PSCustomObject]$Result
+    }
+
+    if ($FirmwareSHA256 -notmatch '^[A-F0-9]{64}$') {
 
         $Result.CompatibilityStatus = 'FIRMWARE_HASH_INVALID'
-        $Result.Reason = "Der SHA-256 der Firmwaredatei '$FirmwareFile' ist ungültig."
+        $Result.Reason = "Der lokal berechnete SHA-256 der Firmwaredatei '$FirmwareFile' ist ungültig."
+
+        return [PSCustomObject]$Result
+    }
+
+    if (-not $HashVerified) {
+
+        $Result.CompatibilityStatus = 'FIRMWARE_HASH_MISMATCH'
+        $Result.Reason = (
+            "Der lokal berechnete SHA-256 der Firmwaredatei '$FirmwareFile' " +
+            'entspricht nicht dem offiziellen ExpectedSHA256.'
+        )
+
+        return [PSCustomObject]$Result
+    }
+
+    if (
+        -not $FirmwareSHA256.Equals(
+            $ExpectedSHA256,
+            [System.StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+
+        $Result.CompatibilityStatus = 'FIRMWARE_HASH_MISMATCH'
+        $Result.Reason = (
+            "Der lokal berechnete SHA-256 der Firmwaredatei '$FirmwareFile' " +
+            'entspricht nicht dem offiziellen ExpectedSHA256.'
+        )
 
         return [PSCustomObject]$Result
     }
@@ -275,7 +322,8 @@ function Test-iLOFirmwareCompatibility {
     $Result.CompatibilityStatus = 'COMPATIBLE'
     $Result.Reason = (
         "Firmware-Target '$TargetGeneration' ist grundsätzlich " +
-        "mit dem erkannten iLO '$ManagerModel' kompatibel."
+        "mit dem erkannten iLO '$ManagerModel' kompatibel. " +
+        'Der lokale Firmware-Hash entspricht dem offiziellen Hersteller-Hash.'
     )
 
     return [PSCustomObject]$Result

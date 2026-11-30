@@ -13,6 +13,8 @@ function Get-iLOUpdatePlan {
         - installierte iLO-Firmwareversion
         - Firmware-Zieldefinition
         - Firmware-Kompatibilität
+        - Hersteller-Hash
+        - lokal berechneten Firmware-Hash
         - semantischen Versionsvergleich
         - administrative Freigabe über AllowUpdate
 
@@ -21,27 +23,11 @@ function Get-iLOUpdatePlan {
         Mögliche PlanStatus-Werte:
 
         APPROVED
-            Update ist erforderlich, kompatibel und über
-            AllowUpdate freigegeben.
-
         NOT_APPROVED
-            Update ist erforderlich und kompatibel, aber nicht
-            über AllowUpdate freigegeben.
-
         CURRENT
-            Installierte Version entspricht der Zielversion.
-
         NEWER_THAN_TARGET
-            Installierte Version ist neuer als die Zielversion.
-            Es wird kein Downgrade geplant.
-
         INCOMPATIBLE
-            Firmware-Target ist mit dem erkannten iLO nicht kompatibel
-            oder erfüllt die technischen Voraussetzungen nicht.
-
         ERROR
-            Der Plan konnte aufgrund fehlerhafter oder unvollständiger
-            Eingangsdaten nicht erstellt werden.
 
     .PARAMETER Hostname
         Hostname oder Bezeichner des Servers.
@@ -49,31 +35,14 @@ function Get-iLOUpdatePlan {
     .PARAMETER ManagerModel
         Erkannte iLO-Generation.
 
-        Beispiel:
-        iLO 5
-
     .PARAMETER InstalledVersion
         Installierte iLO-Firmwareversion.
-
-        Beispiel:
-        3.22 Sep 21 2026
 
     .PARAMETER Target
         Von Import-iLOFirmwareTarget erzeugtes Target-Objekt.
 
     .PARAMETER AllowUpdate
         Administrative Update-Freigabe aus der Serverkonfiguration.
-
-        Diese Freigabe wird unabhängig vom technischen Updatebedarf
-        bewertet.
-
-    .EXAMPLE
-        $Plan = Get-iLOUpdatePlan `
-            -Hostname "ilo-longshot.opti-net.at" `
-            -ManagerModel $FirmwareInfo.ManagerModel `
-            -InstalledVersion $FirmwareInfo.iLOFirmwareVersion `
-            -Target $Targets[0] `
-            -AllowUpdate $false
 
     .OUTPUTS
         PSCustomObject
@@ -108,15 +77,15 @@ function Get-iLOUpdatePlan {
     # ------------------------------------------------------------
 
     if ([string]::IsNullOrWhiteSpace($Hostname)) {
-        throw "Der Hostname für den Update-Plan darf nicht leer sein."
+        throw 'Der Hostname für den Update-Plan darf nicht leer sein.'
     }
 
     if ([string]::IsNullOrWhiteSpace($ManagerModel)) {
-        throw "Das erkannte iLO ManagerModel darf nicht leer sein."
+        throw 'Das erkannte iLO ManagerModel darf nicht leer sein.'
     }
 
     if ([string]::IsNullOrWhiteSpace($InstalledVersion)) {
-        throw "Die installierte iLO-Firmwareversion darf nicht leer sein."
+        throw 'Die installierte iLO-Firmwareversion darf nicht leer sein.'
     }
 
     $Hostname = $Hostname.Trim()
@@ -131,7 +100,9 @@ function Get-iLOUpdatePlan {
     $TargetVersion = $null
     $FirmwareFile = $null
     $FirmwarePath = $null
+    $ExpectedSHA256 = $null
     $FirmwareSHA256 = $null
+    $HashVerified = $false
     $TargetEnabled = $false
     $FirmwareExists = $false
 
@@ -151,8 +122,16 @@ function Get-iLOUpdatePlan {
         $FirmwarePath = [string]$Target.FirmwarePath
     }
 
+    if ($Target.PSObject.Properties.Name -contains 'ExpectedSHA256') {
+        $ExpectedSHA256 = [string]$Target.ExpectedSHA256
+    }
+
     if ($Target.PSObject.Properties.Name -contains 'FirmwareSHA256') {
         $FirmwareSHA256 = [string]$Target.FirmwareSHA256
+    }
+
+    if ($Target.PSObject.Properties.Name -contains 'HashVerified') {
+        $HashVerified = [bool]$Target.HashVerified
     }
 
     if ($Target.PSObject.Properties.Name -contains 'Enabled') {
@@ -168,27 +147,29 @@ function Get-iLOUpdatePlan {
     # ------------------------------------------------------------
 
     $Result = [ordered]@{
-        Hostname               = $Hostname
-        ManagerModel           = $ManagerModel
-        InstalledVersion       = $InstalledVersion
-        InstalledNormalized    = $null
-        TargetGeneration       = $TargetGeneration
-        TargetVersion          = $TargetVersion
-        TargetNormalized       = $null
-        FirmwareFile           = $FirmwareFile
-        FirmwarePath           = $FirmwarePath
-        FirmwareSHA256         = $FirmwareSHA256
-        TargetEnabled          = $TargetEnabled
-        FirmwareExists         = $FirmwareExists
-        Compatible             = $false
-        CompatibilityStatus    = $null
-        VersionComparison      = $null
-        VersionStatus          = $null
-        UpdateRequired         = $false
-        AllowUpdate            = $AllowUpdate
-        UpdateApproved         = $false
-        PlanStatus             = $null
-        Reason                 = $null
+        Hostname            = $Hostname
+        ManagerModel        = $ManagerModel
+        InstalledVersion    = $InstalledVersion
+        InstalledNormalized = $null
+        TargetGeneration    = $TargetGeneration
+        TargetVersion       = $TargetVersion
+        TargetNormalized    = $null
+        FirmwareFile        = $FirmwareFile
+        FirmwarePath        = $FirmwarePath
+        ExpectedSHA256      = $ExpectedSHA256
+        FirmwareSHA256      = $FirmwareSHA256
+        HashVerified        = $HashVerified
+        TargetEnabled       = $TargetEnabled
+        FirmwareExists      = $FirmwareExists
+        Compatible          = $false
+        CompatibilityStatus = $null
+        VersionComparison   = $null
+        VersionStatus       = $null
+        UpdateRequired      = $false
+        AllowUpdate         = $AllowUpdate
+        UpdateApproved      = $false
+        PlanStatus          = $null
+        Reason              = $null
     }
 
     # ------------------------------------------------------------
@@ -204,13 +185,16 @@ function Get-iLOUpdatePlan {
     catch {
         $Result.PlanStatus = 'ERROR'
         $Result.Reason = (
-            "Firmware-Kompatibilität konnte nicht geprüft werden: " +
+            'Firmware-Kompatibilität konnte nicht geprüft werden: ' +
             $_.Exception.Message
         )
 
         return [PSCustomObject]$Result
     }
 
+    $Result.ExpectedSHA256 = $Compatibility.ExpectedSHA256
+    $Result.FirmwareSHA256 = $Compatibility.FirmwareSHA256
+    $Result.HashVerified = $Compatibility.HashVerified
     $Result.Compatible = $Compatibility.Compatible
     $Result.CompatibilityStatus = $Compatibility.CompatibilityStatus
 
@@ -233,7 +217,7 @@ function Get-iLOUpdatePlan {
     catch {
         $Result.PlanStatus = 'ERROR'
         $Result.Reason = (
-            "Firmwareversionen konnten nicht verglichen werden: " +
+            'Firmwareversionen konnten nicht verglichen werden: ' +
             $_.Exception.Message
         )
 
@@ -272,7 +256,7 @@ function Get-iLOUpdatePlan {
                     "Ein Firmwareupdate von Version " +
                     "'$($Result.InstalledNormalized)' auf " +
                     "'$($Result.TargetNormalized)' ist erforderlich " +
-                    "und administrativ freigegeben."
+                    'und administrativ freigegeben.'
                 )
             }
             else {
@@ -282,7 +266,7 @@ function Get-iLOUpdatePlan {
                     "Ein Firmwareupdate von Version " +
                     "'$($Result.InstalledNormalized)' auf " +
                     "'$($Result.TargetNormalized)' ist erforderlich, " +
-                    "aber AllowUpdate ist nicht aktiviert."
+                    'aber AllowUpdate ist nicht aktiviert.'
                 )
             }
         }
@@ -295,7 +279,7 @@ function Get-iLOUpdatePlan {
                 "Die installierte iLO-Firmwareversion " +
                 "'$($Result.InstalledNormalized)' ist neuer als die " +
                 "Zielversion '$($Result.TargetNormalized)'. " +
-                "Es wird kein Downgrade geplant."
+                'Es wird kein Downgrade geplant.'
             )
         }
 

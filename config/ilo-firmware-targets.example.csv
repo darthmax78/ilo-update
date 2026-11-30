@@ -1,2 +1,2 @@
-iLOGeneration,TargetVersion,FirmwareFile,Enabled
-iLO 5,3.30,ilo5_330.bin,True
+iLOGeneration,TargetVersion,FirmwareFile,ExpectedSHA256,Enabled
+iLO 5,3.23,ilo5_323.fwpkg,3cdd69c6bf649503f446c11d8dc52dc7cb15eac916217b83b194b32f886c6403,True

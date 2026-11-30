@@ -7,29 +7,29 @@ function Import-iLOFirmwareTarget {
         Lädt und validiert die Firmware-Zielkonfiguration.
 
     .DESCRIPTION
-        Importiert die Zieldefinitionen für HPE iLO Firmware aus
-        einer CSV-Datei.
+        Importiert Zieldefinitionen für HPE iLO Firmware aus einer
+        CSV-Datei.
 
         Erwartete Pflichtfelder:
+
         - iLOGeneration
         - TargetVersion
         - FirmwareFile
+        - ExpectedSHA256
         - Enabled
 
-        Die Funktion validiert:
-        - Existenz der Zielkonfiguration
-        - Vorhandensein der Pflichtfelder
-        - iLO-Generation
-        - Zielversion
-        - Firmwaredateiname
-        - Enabled als Boolean
-        - doppelte iLO-Generationen
+        ExpectedSHA256 ist die vom Hersteller veröffentlichte
+        SHA-256-Prüfsumme.
 
-        Für aktivierte Zieldefinitionen wird zusätzlich geprüft,
-        ob die angegebene Firmwaredatei vorhanden ist.
+        Für vorhandene Firmwaredateien wird der lokale SHA-256
+        neu berechnet und mit ExpectedSHA256 verglichen.
 
-        Für vorhandene Firmwaredateien wird ein SHA-256-Hash
-        berechnet.
+        Aktivierte Targets werden nur akzeptiert, wenn:
+
+        - die Firmwaredatei vorhanden ist
+        - ExpectedSHA256 gültig ist
+        - der lokal berechnete SHA-256 gültig ist
+        - beide Hashwerte übereinstimmen
 
         Die Funktion arbeitet vollständig read-only.
 
@@ -40,29 +40,26 @@ function Import-iLOFirmwareTarget {
         Verzeichnis mit den lokalen Firmwaredateien.
 
         Wenn kein Pfad angegeben wird, verwendet die Funktion
-        standardmäßig das Verzeichnis "firmware" relativ zum
-        Projektstamm.
-
-    .EXAMPLE
-        $Targets = Import-iLOFirmwareTarget `
-            -Path ".\config\ilo-firmware-targets.csv"
+        das Verzeichnis "firmware" relativ zum Projektstamm.
 
     .EXAMPLE
         $Targets = Import-iLOFirmwareTarget `
             -Path ".\config\ilo-firmware-targets.csv" `
-            -FirmwareDirectory ".\firmware" `
             -Verbose
 
     .OUTPUTS
         PSCustomObject
 
         Eigenschaften:
+
         - iLOGeneration
         - TargetVersion
         - FirmwareFile
         - FirmwarePath
         - FirmwareExists
+        - ExpectedSHA256
         - FirmwareSHA256
+        - HashVerified
         - Enabled
     #>
 
@@ -109,11 +106,11 @@ function Import-iLOFirmwareTarget {
             -ChildPath 'firmware'
     }
 
-    $FirmwareDirectory = $FirmwareDirectory.Trim()
-
     if ([string]::IsNullOrWhiteSpace($FirmwareDirectory)) {
-        throw "Es wurde kein gültiges Firmwareverzeichnis angegeben."
+        throw 'Es wurde kein gültiges Firmwareverzeichnis angegeben.'
     }
+
+    $FirmwareDirectory = $FirmwareDirectory.Trim()
 
     if (-not (Test-Path -LiteralPath $FirmwareDirectory -PathType Container)) {
         throw "Das Firmwareverzeichnis wurde nicht gefunden: $FirmwareDirectory"
@@ -152,6 +149,7 @@ function Import-iLOFirmwareTarget {
         'iLOGeneration'
         'TargetVersion'
         'FirmwareFile'
+        'ExpectedSHA256'
         'Enabled'
     )
 
@@ -171,12 +169,10 @@ function Import-iLOFirmwareTarget {
     # ------------------------------------------------------------
 
     $Result = [System.Collections.Generic.List[object]]::new()
-
     $RowNumber = 1
 
     foreach ($Target in $Targets) {
 
-        # Zeile 1 enthält die CSV-Kopfzeile.
         $RowNumber++
 
         # --------------------------------------------------------
@@ -202,11 +198,6 @@ function Import-iLOFirmwareTarget {
         }
 
         $TargetVersion = $TargetVersion.Trim()
-
-        # In diesem Modul prüfen wir nur das Basisformat.
-        # Der eigentliche semantische Versionsvergleich erfolgt später
-        # in Compare-iLOFirmwareVersion.ps1.
-
         $ParsedTargetVersion = $null
 
         if (-not [version]::TryParse(
@@ -228,11 +219,24 @@ function Import-iLOFirmwareTarget {
 
         $FirmwareFile = $FirmwareFile.Trim()
 
-        # Die CSV soll nur einen Dateinamen enthalten.
-        # Absolute Pfade oder Unterverzeichnisse sind nicht vorgesehen.
-
         if ([System.IO.Path]::GetFileName($FirmwareFile) -ne $FirmwareFile) {
             throw "FirmwareFile '$FirmwareFile' für '$iLOGeneration' darf nur einen Dateinamen enthalten."
+        }
+
+        # --------------------------------------------------------
+        # Offiziellen Hersteller-Hash prüfen
+        # --------------------------------------------------------
+
+        $ExpectedSHA256 = [string]$Target.ExpectedSHA256
+
+        if ([string]::IsNullOrWhiteSpace($ExpectedSHA256)) {
+            throw "ExpectedSHA256 fehlt für '$iLOGeneration' in CSV-Zeile $RowNumber."
+        }
+
+        $ExpectedSHA256 = $ExpectedSHA256.Trim().ToUpperInvariant()
+
+        if ($ExpectedSHA256 -notmatch '^[A-F0-9]{64}$') {
+            throw "ExpectedSHA256 für '$iLOGeneration' ist ungültig. Erwartet werden exakt 64 hexadezimale Zeichen."
         }
 
         # --------------------------------------------------------
@@ -268,9 +272,10 @@ function Import-iLOFirmwareTarget {
             -PathType Leaf
 
         $FirmwareSHA256 = $null
+        $HashVerified = $false
 
         # --------------------------------------------------------
-        # Firmwaredatei für aktivierte Ziele prüfen
+        # Firmwaredatei für aktivierte Targets prüfen
         # --------------------------------------------------------
 
         if ($EnabledValue -and -not $FirmwareExists) {
@@ -278,7 +283,7 @@ function Import-iLOFirmwareTarget {
         }
 
         # --------------------------------------------------------
-        # SHA-256 bestimmen
+        # Lokalen SHA-256 bestimmen
         # --------------------------------------------------------
 
         if ($FirmwareExists) {
@@ -289,11 +294,38 @@ function Import-iLOFirmwareTarget {
                     -Algorithm SHA256 `
                     -ErrorAction Stop
 
-                $FirmwareSHA256 = $FirmwareHash.Hash
+                $FirmwareSHA256 = (
+                    [string]$FirmwareHash.Hash
+                ).Trim().ToUpperInvariant()
             }
             catch {
                 throw "SHA-256 für Firmwaredatei '$FirmwarePath' konnte nicht ermittelt werden: $($_.Exception.Message)"
             }
+
+            if ($FirmwareSHA256 -notmatch '^[A-F0-9]{64}$') {
+                throw "Der lokal berechnete SHA-256 der Firmwaredatei '$FirmwarePath' ist ungültig."
+            }
+
+            $HashVerified = $FirmwareSHA256.Equals(
+                $ExpectedSHA256,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        }
+
+        # --------------------------------------------------------
+        # Hashabweichung bei aktiviertem Target blockieren
+        # --------------------------------------------------------
+
+        if (
+            $EnabledValue -and
+            $FirmwareExists -and
+            -not $HashVerified
+        ) {
+            throw (
+                "SHA-256-Prüfung für Firmwaredatei '$FirmwarePath' fehlgeschlagen. " +
+                "HPE ExpectedSHA256: '$ExpectedSHA256'. " +
+                "Lokal berechnet: '$FirmwareSHA256'."
+            )
         }
 
         # --------------------------------------------------------
@@ -302,13 +334,15 @@ function Import-iLOFirmwareTarget {
 
         $Result.Add(
             [PSCustomObject]@{
-                iLOGeneration   = $iLOGeneration
-                TargetVersion   = $TargetVersion
-                FirmwareFile    = $FirmwareFile
-                FirmwarePath    = $FirmwarePath
-                FirmwareExists  = $FirmwareExists
-                FirmwareSHA256  = $FirmwareSHA256
-                Enabled         = $EnabledValue
+                iLOGeneration  = $iLOGeneration
+                TargetVersion  = $TargetVersion
+                FirmwareFile   = $FirmwareFile
+                FirmwarePath   = $FirmwarePath
+                FirmwareExists = $FirmwareExists
+                ExpectedSHA256 = $ExpectedSHA256
+                FirmwareSHA256 = $FirmwareSHA256
+                HashVerified   = $HashVerified
+                Enabled        = $EnabledValue
             }
         )
     }

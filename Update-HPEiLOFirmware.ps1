@@ -755,7 +755,9 @@ if ([string]::IsNullOrWhiteSpace($DiscoveryError)) {
                 TargetNormalized    = $null
                 FirmwareFile        = $null
                 FirmwarePath        = $null
+                ExpectedSHA256      = $null
                 FirmwareSHA256      = $null
+                HashVerified        = $false
                 TargetEnabled       = $false
                 FirmwareExists      = $false
                 Compatible          = $false
@@ -808,7 +810,9 @@ if ([string]::IsNullOrWhiteSpace($DiscoveryError)) {
                     TargetNormalized    = $null
                     FirmwareFile        = $null
                     FirmwarePath        = $null
+                    ExpectedSHA256      = $null
                     FirmwareSHA256      = $null
+                    HashVerified        = $false
                     TargetEnabled       = $false
                     FirmwareExists      = $false
                     Compatible          = $false
@@ -843,7 +847,9 @@ if ([string]::IsNullOrWhiteSpace($DiscoveryError)) {
                     TargetNormalized    = $null
                     FirmwareFile        = $null
                     FirmwarePath        = $null
+                    ExpectedSHA256      = $null
                     FirmwareSHA256      = $null
+                    HashVerified        = $false
                     TargetEnabled       = $false
                     FirmwareExists      = $false
                     Compatible          = $false
@@ -886,7 +892,9 @@ if ([string]::IsNullOrWhiteSpace($DiscoveryError)) {
                         TargetNormalized    = $GeneratedPlan.TargetNormalized
                         FirmwareFile        = $GeneratedPlan.FirmwareFile
                         FirmwarePath        = $GeneratedPlan.FirmwarePath
+                        ExpectedSHA256      = $GeneratedPlan.ExpectedSHA256
                         FirmwareSHA256      = $GeneratedPlan.FirmwareSHA256
+                        HashVerified        = $GeneratedPlan.HashVerified
                         TargetEnabled       = $GeneratedPlan.TargetEnabled
                         FirmwareExists      = $GeneratedPlan.FirmwareExists
                         Compatible          = $GeneratedPlan.Compatible
@@ -915,7 +923,9 @@ if ([string]::IsNullOrWhiteSpace($DiscoveryError)) {
                         TargetNormalized    = $null
                         FirmwareFile        = $null
                         FirmwarePath        = $null
+                        ExpectedSHA256      = $null
                         FirmwareSHA256      = $null
+                        HashVerified        = $false
                         TargetEnabled       = $false
                         FirmwareExists      = $false
                         Compatible          = $false
