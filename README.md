@@ -1358,31 +1358,36 @@ v0.3.0 ist der erste Entwicklungsstand, der schreibende Redfish-Operationen enth
 
 ### Sicherheitsbasis
 
-- [ ] Update-Modus auf genau einen explizit angegebenen Server begrenzen
-- [ ] Server muss in ilo-hosts.csv vorhanden sein
-- [ ] Enabled=True zwingend prüfen
-- [ ] AllowUpdate=True zwingend prüfen
-- [ ] DiscoveryStatus=SUCCESS zwingend prüfen
-- [ ] Compatible=True zwingend prüfen
-- [ ] VersionStatus=UPDATE zwingend prüfen
-- [ ] PlanStatus=APPROVED zwingend prüfen
-- [ ] CURRENT blockieren
-- [ ] NEWER_THAN_TARGET blockieren
-- [ ] INCOMPATIBLE blockieren
-- [ ] ERROR blockieren
-- [ ] Firmwaredatei unmittelbar vor Upload erneut prüfen
-- [ ] SHA-256 unmittelbar vor Upload erneut berechnen
-- [ ] SHA-256 mit dem Planning-Stand vergleichen
-- [ ] veränderte Firmwaredatei blockieren
-- [ ] fehlende Firmwaredatei blockieren
+- [x] Server muss explizit ausgewählt sein
+- [x] Server muss in ilo-hosts.csv vorhanden sein
+- [x] Enabled=True zwingend prüfen
+- [x] AllowUpdate=True zwingend prüfen
+- [x] DiscoveryStatus=SUCCESS zwingend prüfen
+- [x] Compatible=True zwingend prüfen
+- [x] VersionStatus=UPDATE zwingend prüfen
+- [x] PlanStatus=APPROVED zwingend prüfen
+- [x] CURRENT blockieren
+- [x] NEWER_THAN_TARGET blockieren
+- [x] INCOMPATIBLE blockieren
+- [x] ERROR blockieren
+- [x] Firmwaredatei unmittelbar vor Upload erneut prüfen
+- [x] SHA-256 unmittelbar vor Upload erneut berechnen
+- [x] offiziellen HPE ExpectedSHA256 prüfen
+- [x] Planning-SHA-256 gegen ExpectedSHA256 prüfen
+- [x] aktuellen SHA-256 gegen ExpectedSHA256 prüfen
+- [x] aktuellen SHA-256 gegen Planning-Stand prüfen
+- [x] veränderte Firmwaredatei blockieren
+- [x] fehlende Firmwaredatei blockieren
 
 ### PreCheck
 
-- [ ] Test-iLOUpdatePreCheck.ps1
-- [ ] strukturiertes PreCheck-Ergebnis definieren
-- [ ] UpdateReady=True nur bei vollständig bestandenem PreCheck
-- [ ] Blockierungsgrund eindeutig protokollieren
-- [ ] Positivtest für APPROVED
+- [x] Test-iLOUpdatePreCheck.ps1
+- [x] strukturiertes PreCheck-Ergebnis definieren
+- [x] BlockingReasons sammeln
+- [x] UpdateReady=True nur bei vollständig bestandenem PreCheck
+- [x] Blockierungsgründe eindeutig ausweisen
+- [x] echter HPE-Firmware-Hash Ende-zu-Ende getestet
+- [x] PreCheck mit realem APPROVED-Server erfolgreich
 - [ ] Negativtest für AllowUpdate=False
 - [ ] Negativtest für CURRENT
 - [ ] Negativtest für NEWER_THAN_TARGET
