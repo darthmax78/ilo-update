@@ -1,14 +1,16 @@
 # HPE iLO Update
 
-PowerShell-basiertes Werkzeug zur zentralen Inventarisierung, Prüfung, Planung und späteren Aktualisierung der iLO-Firmware auf mehreren HPE ProLiant Servern.
+PowerShell-basiertes Werkzeug zur zentralen Inventarisierung, Prüfung, Planung und kontrollierten Aktualisierung der iLO-Firmware auf mehreren HPE ProLiant Servern.
 
 Das Projekt verfolgt einen kontrollierten und modularen Ansatz. Komplexere Funktionen werden getrennt entwickelt, einzeln getestet und anschließend in das Hauptskript integriert.
 
-> Aktueller Entwicklungsstand: v0.2.0 - Planning
+> Aktueller Entwicklungsstand: v0.3.0 - Single Server Update
 >
 > v0.1.0 Discovery ist abgeschlossen und als Git-Tag sowie GitHub Release verfügbar.
 >
-> v0.2.0 erweitert das Projekt um eine vollständige read-only Update-Planung. Firmware-Updates werden weiterhin nicht durchgeführt.
+> v0.2.0 Planning ist abgeschlossen und als Git-Tag sowie GitHub Release verfügbar.
+>
+> Mit v0.3.0 beginnt erstmals die Entwicklung bewusst schreibender Firmwarefunktionen. Der Update-Modus wird zunächst auf genau einen explizit ausgewählten Server pro Lauf beschränkt.
 
 ---
 
@@ -30,8 +32,13 @@ Der Gesamtprozess:
 10. Installierte Firmware mit der Zielversion vergleichen
 11. Update-Plan erzeugen
 12. Administrative Freigabe über `AllowUpdate` getrennt bewerten
-13. Firmware in einer späteren Version sequenziell aktualisieren
-14. Ergebnis verifizieren und protokollieren
+13. Update-PreCheck durchführen
+14. Firmware auf genau ein explizit freigegebenes iLO übertragen
+15. Firmwareupdate starten und überwachen
+16. Wiedererreichbarkeit des iLO prüfen
+17. Installierte Firmwareversion erneut auslesen
+18. Update-Ergebnis verifizieren und protokollieren
+19. Erst in einer späteren Version mehrere Server sequenziell aktualisieren
 
 ---
 
@@ -62,6 +69,8 @@ Schreibend
 
 Damit existiert vor der ersten schreibenden Firmwareoperation ein vollständig getesteter Discovery- und Planning-Unterbau.
 
+v0.3.0 führt Schreiboperationen bewusst nur für einen einzelnen, explizit ausgewählten Server ein.
+
 ---
 
 ## Architektur
@@ -84,6 +93,8 @@ Vorteile:
 - bekannte funktionierende Stände über Git
 - kontrollierte Erweiterung der Redfish-Funktionen
 - getrennte Bewertung von technischem Updatebedarf und administrativer Freigabe
+- Sicherheitsprüfung unmittelbar vor jeder schreibenden Operation
+- getrennte Funktionen für Upload, Update, Überwachung und Verifikation
 
 ---
 
@@ -117,7 +128,12 @@ ilo-update\
 │   ├── Import-iLOFirmwareTarget.ps1
 │   ├── Compare-iLOFirmwareVersion.ps1
 │   ├── Test-iLOFirmwareCompatibility.ps1
-│   └── Get-iLOUpdatePlan.ps1
+│   ├── Get-iLOUpdatePlan.ps1
+│   ├── Test-iLOUpdatePreCheck.ps1
+│   ├── Send-iLOFirmware.ps1
+│   ├── Start-iLOFirmwareUpdate.ps1
+│   ├── Wait-iLOFirmwareUpdate.ps1
+│   └── Test-iLOFirmwareUpdateResult.ps1
 │
 ├── firmware\
 │   └── README.md
@@ -125,6 +141,8 @@ ilo-update\
 └── logs\
     └── .gitkeep
 ```
+
+Die zusätzlichen v0.3.0-Funktionen werden schrittweise implementiert.
 
 Produktive Serverlisten, Credentials, Firmwaredateien, lokale Firmware-Zieldefinitionen und Laufzeit-Logs werden nicht im Repository gespeichert.
 
@@ -139,8 +157,8 @@ Produktive Serverlisten, Credentials, Firmwaredateien, lokale Firmware-Zieldefin
 - Microsoft PowerShell Extension für Visual Studio Code
 - Netzwerkzugriff auf die iLO-Management-Schnittstellen
 - HPE ProLiant Server mit Redfish-Unterstützung
-- geeigneter iLO-Benutzer
-- lokale HPE iLO Firmware für Planning und spätere Update-Funktionen
+- geeigneter iLO-Benutzer mit den für den jeweiligen Betriebsmodus erforderlichen Berechtigungen
+- lokale HPE iLO Firmware für Planning und Update
 
 PowerShell-Version prüfen:
 
@@ -181,7 +199,7 @@ config\ilo-hosts.example.csv
 | `Hostname` | Hostname des iLO Management Controllers |
 | `IP` | Management-IP-Adresse |
 | `Enabled` | Server wird vom Skript verarbeitet |
-| `AllowUpdate` | Administrative Freigabe für einen späteren Firmware-Update |
+| `AllowUpdate` | Administrative Freigabe für einen Firmware-Update |
 
 Für einen späteren Firmware-Update müssen grundsätzlich beide Werte gesetzt sein:
 
@@ -198,7 +216,9 @@ AllowUpdate=False
 
 Die Aufnahme eines Servers in die CSV führt niemals automatisch zu einem Firmware-Update.
 
-Im Plan-Modus beeinflusst `AllowUpdate` ausschließlich die Planentscheidung. Es wird weiterhin keine Änderung am iLO durchgeführt.
+Im Plan-Modus beeinflusst `AllowUpdate` ausschließlich die Planentscheidung.
+
+Im Update-Modus wird `AllowUpdate=True` zu einer zwingenden Voraussetzung. Die explizite Auswahl eines Servers darf diese Prüfung niemals umgehen.
 
 ---
 
@@ -249,6 +269,8 @@ Die Funktion `Import-iLOFirmwareTarget.ps1` prüft:
 - doppelte iLO-Generationen
 
 Firmwaredateien selbst werden nicht in Git gespeichert.
+
+In v0.3.0 wird die Firmwaredatei unmittelbar vor dem Upload erneut geprüft und erneut gehasht. Eine seit Planning veränderte Firmwaredatei muss den Updatevorgang blockieren.
 
 ---
 
@@ -343,6 +365,8 @@ config\ilo-firmware-targets.csv
 config\ilo-credential.xml
 ```
 
+Firmwaredateien und Laufzeit-Logs dürfen ebenfalls nicht eingecheckt werden.
+
 ---
 
 # Implementierte Funktionen
@@ -383,17 +407,15 @@ Aufgaben:
 
 ## Invoke-iLORedfishRequest.ps1
 
-Status: Implementiert und getestet
+Status: Implementiert und für read-only Zugriffe getestet
 
 Zentrale Redfish-Kommunikationsschicht.
 
-Der aktuelle Entwicklungsstand unterstützt ausschließlich:
+Bis einschließlich v0.2.0 unterstützt die Funktion ausschließlich:
 
 ```text
 HTTP GET
 ```
-
-Damit sind v0.1.0 und v0.2.0 technisch read-only.
 
 Implementiert sind:
 
@@ -406,6 +428,10 @@ Implementiert sind:
 - HTTP-Fehlerbehandlung
 - Netzwerk- und Timeoutfehler
 - strukturierte Rückgabe der Redfish-Antwort
+
+Im Rahmen von v0.3.0 wird die Funktion kontrolliert ausschließlich um die tatsächlich für den HPE iLO Firmwareupdate benötigten HTTP-Methoden erweitert.
+
+Das bestehende GET-Verhalten muss dabei unverändert erhalten bleiben.
 
 ---
 
@@ -536,9 +562,8 @@ Die Funktion normalisiert und vergleicht Firmwareversionen semantisch.
 Beispiel:
 
 ```text
-InstalledVersion : 3.22 Sep 21 2026
-TargetVersion    : 3.30
-
+InstalledVersion    : 3.22 Sep 21 2026
+TargetVersion       : 3.30
 InstalledNormalized : 3.22
 TargetNormalized    : 3.30
 VersionStatus       : UPDATE
@@ -648,7 +673,106 @@ Das Firmware-Target passt technisch nicht zum erkannten iLO.
 
 Der Plan kann aufgrund einer fehlerhaften Discovery oder nicht auswertbarer Daten nicht erstellt werden.
 
-Auch `APPROVED` führt in v0.2.0 zu keinerlei Änderung am iLO.
+In v0.2.0 wurde bestätigt, dass auch `APPROVED` ausschließlich eine read-only Planentscheidung ist.
+
+---
+
+# Geplante v0.3.0-Funktionen
+
+## Test-iLOUpdatePreCheck.ps1
+
+Status: Als Nächstes
+
+Die Funktion bildet die letzte Sicherheitsschranke vor jeder schreibenden Redfish-Operation.
+
+Mindestens folgende Bedingungen müssen erfüllt sein:
+
+```text
+Server explizit ausgewählt
+Enabled=True
+AllowUpdate=True
+DiscoveryStatus=SUCCESS
+Compatible=True
+VersionStatus=UPDATE
+PlanStatus=APPROVED
+FirmwareExists=True
+SHA-256 gültig
+SHA-256 seit Planning unverändert
+```
+
+Nur dann darf zurückgegeben werden:
+
+```text
+UpdateReady=True
+```
+
+Andernfalls:
+
+```text
+UpdateReady=False
+```
+
+mit eindeutigem Blockierungsgrund.
+
+---
+
+## Send-iLOFirmware.ps1
+
+Status: Geplant
+
+Aufgaben:
+
+- PreCheck-Ergebnis prüfen
+- Firmwaredatei erneut prüfen
+- SHA-256 erneut berechnen
+- Firmware ausschließlich bei `UpdateReady=True` übertragen
+- Upload-Ergebnis strukturiert zurückgeben
+- Uploadfehler protokollieren
+
+Der konkrete Uploadmechanismus wird erst nach Untersuchung des vom realen HPE iLO 5 bereitgestellten UpdateService festgelegt.
+
+---
+
+## Start-iLOFirmwareUpdate.ps1
+
+Status: Geplant
+
+Aufgaben:
+
+- Firmwareinstallation kontrolliert starten
+- PlanStatus erneut berücksichtigen
+- Update-Task oder Job-ID erfassen
+- unmittelbare Startfehler erkennen
+- Ergebnis strukturiert zurückgeben
+
+---
+
+## Wait-iLOFirmwareUpdate.ps1
+
+Status: Geplant
+
+Aufgaben:
+
+- Update-Status überwachen
+- Timeout berücksichtigen
+- iLO-Neustart erkennen
+- temporäre Nichterreichbarkeit unterscheiden
+- Wiedererreichbarkeit feststellen
+- Updatefehler erkennen
+
+---
+
+## Test-iLOFirmwareUpdateResult.ps1
+
+Status: Geplant
+
+Aufgaben:
+
+- installierte Firmware nach Update erneut auslesen
+- installierte Version erneut normalisieren
+- Ist-/Soll-Vergleich durchführen
+- Erfolg nur bei bestätigter Zielversion melden
+- abweichende Firmwareversion als Fehler behandeln
 
 ---
 
@@ -656,13 +780,12 @@ Auch `APPROVED` führt in v0.2.0 zu keinerlei Änderung am iLO.
 
 ## Update-HPEiLOFirmware.ps1
 
-Status: Discovery implementiert, Planning implementiert und im Multi-Server-Lauf getestet
-
-Unterstützte Modi:
+Status:
 
 ```text
-Discovery
-Plan
+Discovery : Implementiert und getestet
+Plan      : Implementiert und getestet
+Update    : Entwicklung in v0.3.0
 ```
 
 ### Discovery
@@ -683,11 +806,26 @@ Plan
     -TimeoutSec 5
 ```
 
-Der Discovery-Modus aus v0.1.0 wurde nach der Erweiterung erneut erfolgreich als Regressionstest ausgeführt.
+### Update
 
-Der Plan-Modus führt dieselbe Live-Discovery aus und erzeugt anschließend pro erfolgreich erkanntem iLO eine read-only Planentscheidung.
+Geplanter Aufruf für v0.3.0:
 
-Ein Fehler auf einem Server beendet weder Discovery noch Planning für die übrigen Server.
+```powershell
+.\Update-HPEiLOFirmware.ps1 `
+    -Mode Update `
+    -Server "ilo-server01.example.local" `
+    -SkipCertificateCheck
+```
+
+Der Update-Modus wird zunächst auf genau einen explizit angegebenen Server pro Lauf begrenzt.
+
+Die explizite Serverauswahl ersetzt niemals:
+
+```text
+Enabled=True
+AllowUpdate=True
+PlanStatus=APPROVED
+```
 
 ---
 
@@ -833,24 +971,26 @@ Planning-CSV
 
 Der vollständige Plan-Modus wurde mit mehreren Servern getestet.
 
-Im aktuellen integrierten Test ergaben sich unter anderem:
+Unter anderem wurden Ende-zu-Ende erfolgreich geprüft:
 
 ```text
-3.22 -> 3.30
-AllowUpdate=False
-VersionStatus=UPDATE
-PlanStatus=NOT_APPROVED
+UPDATE + AllowUpdate=False
+    -> NOT_APPROVED
+
+UPDATE + AllowUpdate=True
+    -> APPROVED
+
+Discovery-Fehler
+    -> ERROR
 ```
 
-Ein nicht erreichbares System wurde als:
+Auch bei:
 
 ```text
-PlanStatus=ERROR
+PlanStatus=APPROVED
 ```
 
-ausgewiesen, ohne den Gesamtlauf abzubrechen.
-
-Die verwendete Zielversion und Test-Firmwaredatei dienen ausschließlich dem Funktionstest des Planning-Workflows.
+wurden keinerlei Änderungen am HPE iLO durchgeführt.
 
 ---
 
@@ -870,41 +1010,11 @@ Der Discovery-Modus ist vollständig read-only.
 
 ## Plan
 
-Status: Implementiert und im Multi-Server-Test erfolgreich
+Status: Implementiert, getestet und mit v0.2.0 veröffentlicht
 
 ```powershell
 .\Update-HPEiLOFirmware.ps1 -Mode Plan
 ```
-
-Ablauf:
-
-```text
-Discovery
-    |
-    v
-Installierte iLO-Version
-    |
-    +--------------------+
-    |                    |
-    v                    v
-Firmwaredatei       Zieldefinition
-    |                    |
-    +---------+----------+
-              |
-              v
-     Kompatibilität prüfen
-              |
-              v
-      Ist-/Soll-Vergleich
-              |
-              v
-        AllowUpdate
-              |
-              v
-         Update-Plan
-```
-
-Der Plan-Modus ist vollständig read-only.
 
 ### VersionStatus
 
@@ -931,58 +1041,123 @@ ERROR
 
 `PlanStatus` führt beide Informationen zu einer read-only Planentscheidung zusammen.
 
-Auch `PlanStatus=APPROVED` löst in v0.2.0 keinerlei Firmwareänderung aus.
-
 ---
 
 ## Update
 
-Status: Noch nicht implementiert
+Status: Entwicklung in v0.3.0
+
+Der Update-Modus führt erstmals bewusst schreibende Redfish-Operationen aus.
+
+Für v0.3.0 wird er auf genau einen explizit angegebenen Server pro Lauf beschränkt.
+
+Geplanter Aufruf:
 
 ```powershell
-.\Update-HPEiLOFirmware.ps1 -Mode Update
+.\Update-HPEiLOFirmware.ps1 `
+    -Mode Update `
+    -Server "ilo-server01.example.local" `
+    -SkipCertificateCheck
 ```
 
-Dieser Modus wird erst ab v0.3.0 entwickelt.
-
-Vorgesehener Ablauf:
+### Sicherheitskette
 
 ```text
-Update-Plan
-    |
-    v
-PreCheck
-    |
-    v
-AllowUpdate?
-    |
-    v
-Firmware kompatibel?
-    |
-    v
-Firmware übertragen
-    |
-    v
-Update starten
-    |
-    v
-iLO-Neustart
-    |
-    v
-Wiedererreichbarkeit
-    |
-    v
-Version erneut auslesen
-    |
-    v
-Verifikation
+Server explizit angegeben
+        |
+        v
+Server in Konfiguration vorhanden
+        |
+        v
+Enabled=True
+        |
+        v
+AllowUpdate=True
+        |
+        v
+DiscoveryStatus=SUCCESS
+        |
+        v
+Compatible=True
+        |
+        v
+VersionStatus=UPDATE
+        |
+        v
+PlanStatus=APPROVED
+        |
+        v
+Firmwaredatei vorhanden
+        |
+        v
+SHA-256 erneut berechnen
+        |
+        v
+SHA-256 entspricht Planning-Stand
+        |
+        v
+UpdateReady=True
 ```
 
-Updates sollen standardmäßig sequenziell stattfinden.
+Folgende Zustände müssen ein Update blockieren:
+
+```text
+Server nicht eindeutig ausgewählt
+Enabled=False
+AllowUpdate=False
+DiscoveryStatus ungleich SUCCESS
+CURRENT
+NEWER_THAN_TARGET
+INCOMPATIBLE
+ERROR
+Firmwaredatei fehlt
+SHA-256 ungültig
+SHA-256 seit Planning verändert
+PlanStatus ungleich APPROVED
+```
+
+### Geplanter Update-Ablauf
+
+```text
+Read-only Planning
+        |
+        v
+Update-PreCheck
+        |
+        v
+Firmwaredatei erneut prüfen
+        |
+        v
+SHA-256 erneut berechnen
+        |
+        v
+Firmware übertragen
+        |
+        v
+Update starten
+        |
+        v
+Update-Status überwachen
+        |
+        v
+iLO-Wiedererreichbarkeit prüfen
+        |
+        v
+Firmwareversion erneut auslesen
+        |
+        v
+Ist-/Soll-Vergleich
+        |
+    +---+---+
+    |       |
+ SUCCESS  FAILED
+```
+
+SUCCESS darf erst gesetzt werden, nachdem die installierte Firmwareversion erneut über Redfish ausgelesen und gegen die Zielversion verifiziert wurde.
 
 ---
 
-## Sicherheitsprinzipien
+# Sicherheitsprinzipien
 
 - Keine Credentials im Quellcode
 - Keine Credentials in Git
@@ -991,19 +1166,27 @@ Updates sollen standardmäßig sequenziell stattfinden.
 - Keine Firmwaredateien in Git
 - Discovery vor Planning
 - Planning vor Update
-- Schreibende Funktionen getrennt von lesenden Funktionen
+- Schreibende Funktionen werden erst ab v0.3.0 eingeführt
+- Schreibende Funktionen bleiben von lesenden Funktionen getrennt
+- v0.3.0 verarbeitet im Update-Modus genau einen explizit angegebenen Server
+- Die Serverauswahl ersetzt niemals Enabled oder AllowUpdate
 - Explizite Update-Freigabe über AllowUpdate
+- PlanStatus=APPROVED ist zwingende Voraussetzung für ein Update
 - Updatebedarf und Updatefreigabe werden getrennt bewertet
+- Firmwaredatei und SHA-256 werden unmittelbar vor dem Upload erneut geprüft
+- Eine seit Planning veränderte Firmwaredatei wird blockiert
+- CURRENT wird nicht aktualisiert
+- NEWER_THAN_TARGET wird nicht heruntergestuft
 - Kein automatisches Downgrade
-- Updates standardmäßig sequenziell
-- Fehler eines Servers dürfen den gesamten Lauf nicht beenden
-- Firmwareversion nach einem späteren Update erneut überprüfen
-- Neue Funktionen einzeln testen, bevor sie integriert werden
-- v0.1.0 und v0.2.0 verwenden ausschließlich Redfish GET
+- Ein fehlgeschlagener PreCheck verhindert jede schreibende Redfish-Operation
+- Fehler eines Servers dürfen Discovery und Planning nicht abbrechen
+- Firmwareversion wird nach einem Update erneut ausgelesen
+- SUCCESS wird erst nach bestätigter Zielversion gesetzt
+- Neue Funktionen werden einzeln getestet, bevor sie integriert werden
 
 ---
 
-## Entwicklungs- und Testprinzip
+# Entwicklungs- und Testprinzip
 
 Jeder Funktionsbaustein wird einzeln entwickelt:
 
@@ -1069,6 +1252,13 @@ Erwartetes Ergebnis:
 0
 ```
 
+Ab v0.3.0 gilt zusätzlich:
+
+```text
+Kein Schreibtest vor bestandenem PreCheck.
+Keine Erweiterung auf mehrere Server vor erfolgreichem Single-Server-Test.
+```
+
 ---
 
 # Entwicklungsstand
@@ -1116,9 +1306,13 @@ Erledigt:
 
 ## v0.2.0 - Planning
 
-Status: Funktional abgeschlossen, Release-Vorbereitung
+Status: Abgeschlossen und veröffentlicht
 
-Ziel: Vollständige read-only Planung eines späteren iLO-Firmwareupdates.
+Git-Tag:
+
+```text
+v0.2.0
+```
 
 Erledigt:
 
@@ -1148,36 +1342,125 @@ Erledigt:
 - [x] APPROVED Ende-zu-Ende getestet
 - [x] bestätigt, dass APPROVED keine Änderung am iLO auslöst
 - [x] README für v0.2.0 aktualisiert
+- [x] Git-Checkpoint v0.2.0
+- [x] Git-Tag v0.2.0
+- [x] GitHub Release v0.2.0
 
-Offen:
-
-- [ ] Git-Checkpoint v0.2.0
-- [ ] Git-Tag v0.2.0
-- [ ] GitHub Release v0.2.0
-
-Nicht Bestandteil von v0.2.0:
-
-- [ ] Firmware hochladen
-- [ ] Redfish POST verwenden
-- [ ] Redfish PATCH verwenden
-- [ ] UpdateService verändern
-- [ ] iLO neu starten
-- [ ] Firmware installieren
+---
 
 ## v0.3.0 - Single Server Update
 
-Status: Geplant
+Status: In Entwicklung
 
-- [ ] Firmware-Upload
-- [ ] PreChecks für schreibenden Modus
-- [ ] Update nur bei PlanStatus APPROVED
-- [ ] Update eines explizit freigegebenen Testservers
+Ziel: Kontrolliertes Firmwareupdate auf genau einem explizit ausgewählten HPE iLO.
+
+v0.3.0 ist der erste Entwicklungsstand, der schreibende Redfish-Operationen enthalten wird.
+
+### Sicherheitsbasis
+
+- [ ] Update-Modus auf genau einen explizit angegebenen Server begrenzen
+- [ ] Server muss in ilo-hosts.csv vorhanden sein
+- [ ] Enabled=True zwingend prüfen
+- [ ] AllowUpdate=True zwingend prüfen
+- [ ] DiscoveryStatus=SUCCESS zwingend prüfen
+- [ ] Compatible=True zwingend prüfen
+- [ ] VersionStatus=UPDATE zwingend prüfen
+- [ ] PlanStatus=APPROVED zwingend prüfen
+- [ ] CURRENT blockieren
+- [ ] NEWER_THAN_TARGET blockieren
+- [ ] INCOMPATIBLE blockieren
+- [ ] ERROR blockieren
+- [ ] Firmwaredatei unmittelbar vor Upload erneut prüfen
+- [ ] SHA-256 unmittelbar vor Upload erneut berechnen
+- [ ] SHA-256 mit dem Planning-Stand vergleichen
+- [ ] veränderte Firmwaredatei blockieren
+- [ ] fehlende Firmwaredatei blockieren
+
+### PreCheck
+
+- [ ] Test-iLOUpdatePreCheck.ps1
+- [ ] strukturiertes PreCheck-Ergebnis definieren
+- [ ] UpdateReady=True nur bei vollständig bestandenem PreCheck
+- [ ] Blockierungsgrund eindeutig protokollieren
+- [ ] Positivtest für APPROVED
+- [ ] Negativtest für AllowUpdate=False
+- [ ] Negativtest für CURRENT
+- [ ] Negativtest für NEWER_THAN_TARGET
+- [ ] Negativtest für inkompatibles Target
+- [ ] Negativtest für fehlende Firmwaredatei
+- [ ] Negativtest für geänderten SHA-256
+
+### HPE Redfish UpdateService
+
+- [ ] UpdateService-Capabilities des realen iLO 5 read-only untersuchen
+- [ ] unterstützten Firmware-Uploadmechanismus ermitteln
+- [ ] unterstützten Installationsmechanismus ermitteln
+- [ ] verwendete Redfish-Endpunkte dokumentieren
+- [ ] erforderliche HTTP-Methoden dokumentieren
+- [ ] erforderliche Berechtigungen prüfen
+
+### Redfish-Schreibschicht
+
+- [ ] Invoke-iLORedfishRequest kontrolliert erweitern
+- [ ] nur tatsächlich benötigte HTTP-Methoden freigeben
+- [ ] GET-Verhalten unverändert erhalten
+- [ ] HTTP-Fehlerbehandlung für Schreiboperationen ergänzen
+- [ ] schreibende und lesende Requests eindeutig protokollieren
+
+### Firmwareübertragung
+
+- [ ] Send-iLOFirmware.ps1
+- [ ] Firmware unmittelbar vor Upload erneut hashen
+- [ ] Upload ausschließlich nach bestandenem PreCheck
+- [ ] Uploadfehler erkennen
+- [ ] Firmware-Upload protokollieren
+
+### Firmwareinstallation
+
+- [ ] Start-iLOFirmwareUpdate.ps1
+- [ ] Update nur bei PlanStatus=APPROVED starten
+- [ ] Update-Task beziehungsweise Job-ID erfassen
+- [ ] Startfehler kontrolliert behandeln
+
+### Überwachung
+
+- [ ] Wait-iLOFirmwareUpdate.ps1
 - [ ] Update-Status überwachen
+- [ ] Timeout definieren
 - [ ] iLO-Neustart erkennen
+- [ ] temporäre Nichterreichbarkeit korrekt behandeln
 - [ ] Wiedererreichbarkeit prüfen
-- [ ] Firmwareversion erneut auslesen
-- [ ] Update verifizieren
-- [ ] Fehler- und Recovery-Szenarien testen
+
+### Verifikation
+
+- [ ] Test-iLOFirmwareUpdateResult.ps1
+- [ ] Firmwareversion nach Update erneut auslesen
+- [ ] Zielversion mit installierter Version vergleichen
+- [ ] SUCCESS nur bei bestätigter Zielversion
+- [ ] FAILED bei abweichender Version
+- [ ] Abschlussstatus protokollieren
+
+### End-to-End-Test
+
+- [ ] genau einen dedizierten Testserver auswählen
+- [ ] Server explizit mit AllowUpdate=True freigeben
+- [ ] Planning unmittelbar vor Update erneut durchführen
+- [ ] Update-PreCheck erfolgreich durchführen
+- [ ] Firmware auf Test-iLO übertragen
+- [ ] Firmwareupdate starten
+- [ ] Update überwachen
+- [ ] iLO-Wiedererreichbarkeit bestätigen
+- [ ] Firmwareversion verifizieren
+- [ ] vollständigen Update-Report prüfen
+
+### Abschluss v0.3.0
+
+- [ ] Discovery-Regressionslauf
+- [ ] Planning-Regressionslauf
+- [ ] README aktualisieren
+- [ ] Git-Checkpoint v0.3.0
+- [ ] Git-Tag v0.3.0
+- [ ] GitHub Release v0.3.0
 
 ---
 
@@ -1185,38 +1468,67 @@ Status: Geplant
 
 Status: Geplant
 
-- [ ] mehrere Server verarbeiten
-- [ ] sequenzieller Rollout
-- [ ] Fehlerbehandlung
-- [ ] Retry
-- [ ] Resume
+- [ ] mehrere Server im Update-Modus verarbeiten
+- [ ] sequenziellen Rollout implementieren
+- [ ] Parallelupdates standardmäßig verhindern
+- [ ] Fehlerbehandlung pro Server
+- [ ] Retry-Konzept
+- [ ] Resume-Konzept
+- [ ] bereits erfolgreich aktualisierte Server erkennen
+- [ ] fehlgeschlagene Server getrennt ausweisen
 - [ ] Abschlussreport
+- [ ] Discovery- und Planning-Regressionslauf
+- [ ] Git-Checkpoint v0.4.0
+- [ ] Git-Tag v0.4.0
+- [ ] GitHub Release v0.4.0
 
 ---
 
 # Nächster Schritt
 
-Die Discovery- und Planning-Kette ist integriert und im Multi-Server-Lauf erfolgreich getestet.
+v0.1.0 Discovery und v0.2.0 Planning sind abgeschlossen und veröffentlicht.
 
-Vor Abschluss von v0.2.0 wird noch ein vollständiger Ende-zu-Ende-Test für:
+Mit v0.3.0 beginnt erstmals die Entwicklung schreibender Firmwarefunktionen.
+
+Der erste Baustein ist bewusst noch vollständig read-only:
 
 ```text
-VersionStatus=UPDATE
+functions\Test-iLOUpdatePreCheck.ps1
+```
+
+Die Funktion bildet die letzte Sicherheitsschranke vor jeder schreibenden Operation.
+
+Ein Update darf nur vorbereitet werden, wenn mindestens folgende Bedingungen erfüllt sind:
+
+```text
+Server explizit ausgewählt
+Enabled=True
 AllowUpdate=True
+DiscoveryStatus=SUCCESS
+Compatible=True
+VersionStatus=UPDATE
 PlanStatus=APPROVED
+FirmwareExists=True
+SHA-256 gültig
+SHA-256 seit Planning unverändert
 ```
 
-durchgeführt.
-
-Dabei muss bestätigt werden, dass auch `APPROVED` im Plan-Modus ausschließlich eine read-only Planentscheidung darstellt und keinerlei Änderung am HPE iLO auslöst.
-
-Anschließend folgen:
+Erwartetes positives Ergebnis:
 
 ```text
-README final prüfen
-Git-Checkpoint v0.2.0
-Git-Tag v0.2.0
-GitHub Release v0.2.0
+UpdateReady=True
 ```
 
-Erst danach beginnt v0.3.0 mit den ersten bewusst schreibenden Firmwareoperationen.
+Jede nicht erfüllte Voraussetzung muss stattdessen zu:
+
+```text
+UpdateReady=False
+```
+
+mit einem eindeutigen Blockierungsgrund führen.
+
+Erst nach vollständigem Test dieser PreCheck-Schicht wird der reale HPE Redfish UpdateService read-only untersucht.
+
+Danach werden ausschließlich die tatsächlich für iLO 5 benötigten Redfish-Schreiboperationen implementiert.
+
+Der Update-Modus bleibt in v0.3.0 zunächst auf genau einen explizit ausgewählten Server pro Lauf beschränkt.
