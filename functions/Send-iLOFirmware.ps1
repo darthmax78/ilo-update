@@ -134,6 +134,10 @@ function Send-iLOFirmware {
         [PSObject]$Capabilities,
 
         [Parameter(Mandatory)]
+        [ValidateNotNull()]
+        [PSObject]$ExportResult,
+
+        [Parameter(Mandatory)]
         [switch]$RepositoryOnly,
 
         [Parameter()]
@@ -178,15 +182,26 @@ function Send-iLOFirmware {
     $UploadError = $null
     $UploadResponseContent = $null
 
+    # FWPKG-Vertrauenskette aus Planning und PreCheck.
+    $PackagePath = $null
+    $PackageFile = $null
+
+    $ExpectedPackageSHA256 = $null
+    $PlanningPackageSHA256 = $null
+    $PreCheckPackageSHA256 = $null
+    $PackageHashesMatch = $false
+
+    # Tatsächliches Uploadartefakt aus Export-iLOFirmwareImage.
     $FirmwarePath = $null
     $FirmwareFile = $null
     $FirmwareSizeBytes = $null
 
-    $ExpectedSHA256 = $null
-    $PlanningSHA256 = $null
-    $PreCheckSHA256 = $null
+    $ExpectedImageSHA256 = $null
+    $ExportedImageSHA256 = $null
     $UploadSHA256 = $null
+    $ImageHashesMatch = $false
 
+    # Gesamtzustand für bestehende Ergebnis- und Sicherheitslogik.
     $HashesMatch = $false
 
     $HttpPushUri = $null
@@ -324,11 +339,22 @@ function Send-iLOFirmware {
     $PreCheckUpdateReady = [bool]$PreCheck.UpdateReady
     $PreCheckBlockingReasonCount = [int]$PreCheck.BlockingReasonCount
 
-    $FirmwarePath = [string]$PreCheck.FirmwarePath
+    $PackagePath = [string]$PreCheck.FirmwarePath
 
-    $ExpectedSHA256 = [string]$PreCheck.ExpectedSHA256
-    $PlanningSHA256 = [string]$PreCheck.PlanningSHA256
-    $PreCheckSHA256 = [string]$PreCheck.CurrentSHA256
+    $ExpectedPackageSHA256 = [string]$PreCheck.ExpectedSHA256
+    $PlanningPackageSHA256 = [string]$PreCheck.PlanningSHA256
+    $PreCheckPackageSHA256 = [string]$PreCheck.CurrentSHA256
+
+    if (
+        -not [string]::IsNullOrWhiteSpace(
+            $PackagePath
+        )
+    ) {
+        $PackagePath = $PackagePath.Trim()
+        $PackageFile = [System.IO.Path]::GetFileName(
+            $PackagePath
+        )
+    }
 
     if (
         [STRING]::IsNullOrWhiteSpace($PreCheckHostname) -or
@@ -384,6 +410,151 @@ function Send-iLOFirmware {
             'Der PreCheck bestätigt die dreistufige Hashkette nicht.'
         )
     }
+
+    # ------------------------------------------------------------
+    # 5. ExportResult prüfen
+    # ------------------------------------------------------------
+
+    $RequiredExportResultProperties = @(
+        'SourcePackagePath'
+        'SourcePackageFile'
+        'PackageHashVerifiedCurrent'
+        'FirmwareImageFile'
+        'ExpectedImageSizeBytes'
+        'ExportedImageSizeBytes'
+        'ExpectedImageSHA256'
+        'ExportedImageSHA256'
+        'ImageSizeVerified'
+        'ImageHashVerified'
+        'ExportPath'
+        'ExportVerified'
+        'Status'
+        'BlockingReasonCount'
+    )
+
+    foreach ($PropertyName in $RequiredExportResultProperties) {
+
+        if (
+            $ExportResult.PSObject.Properties.Name -notcontains
+            $PropertyName
+        ) {
+            throw (
+                "Dem ExportResult-Objekt fehlt die erforderliche " +
+                "Eigenschaft '$PropertyName'."
+            )
+        }
+    }
+
+    if (-not [bool]$ExportResult.PackageHashVerifiedCurrent) {
+        $BlockingReasons.Add(
+            'ExportResult bestätigt den aktuellen FWPKG-Hash nicht.'
+        )
+    }
+
+    if (-not [bool]$ExportResult.ImageSizeVerified) {
+        $BlockingReasons.Add(
+            'ExportResult bestätigt die Größe des Firmware-Images nicht.'
+        )
+    }
+
+    if (-not [bool]$ExportResult.ImageHashVerified) {
+        $BlockingReasons.Add(
+            'ExportResult bestätigt den SHA-256 des Firmware-Images nicht.'
+        )
+    }
+
+    if (-not [bool]$ExportResult.ExportVerified) {
+        $BlockingReasons.Add(
+            'Das Firmware-Image ist nicht mit ExportVerified=True bestätigt.'
+        )
+    }
+
+    if ([int]$ExportResult.BlockingReasonCount -gt 0) {
+
+        $BlockingReasons.Add(
+            "ExportResult enthält $($ExportResult.BlockingReasonCount) " +
+            'Blockierungsgründe.'
+        )
+
+        if (
+            $ExportResult.PSObject.Properties.Name -contains
+            'BlockingReasons'
+        ) {
+            foreach ($Reason in @(
+                $ExportResult.BlockingReasons
+            )) {
+                if (
+                    -not [string]::IsNullOrWhiteSpace(
+                        [string]$Reason
+                    )
+                ) {
+                    $BlockingReasons.Add(
+                        "ExportResult: $Reason"
+                    )
+                }
+            }
+        }
+    }
+
+    $AcceptedExportStatuses = @(
+        'EXPORT_VERIFIED'
+        'EXISTING_IMAGE_VERIFIED'
+    )
+
+    $ExportStatus = [string]$ExportResult.Status
+
+    if ($ExportStatus -notin $AcceptedExportStatuses) {
+        $BlockingReasons.Add(
+            "ExportResult besitzt keinen zulässigen Status: '$ExportStatus'."
+        )
+    }
+
+    $ExportSourcePackagePath = (
+        [string]$ExportResult.SourcePackagePath
+    )
+
+    if (
+        [string]::IsNullOrWhiteSpace(
+            $ExportSourcePackagePath
+        )
+    ) {
+        $BlockingReasons.Add(
+            'ExportResult enthält keinen SourcePackagePath.'
+        )
+    }
+    elseif (
+        [string]::IsNullOrWhiteSpace(
+            $PackagePath
+        ) -or
+        -not (
+            (
+                [System.IO.Path]::GetFullPath(
+                    $ExportSourcePackagePath
+                )
+            ).Equals(
+                [System.IO.Path]::GetFullPath(
+                    $PackagePath
+                ),
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        )
+    ) {
+        $BlockingReasons.Add(
+            'ExportResult stammt nicht aus dem FWPKG des aktuellen PreChecks.'
+        )
+    }
+
+    $FirmwarePath = [string]$ExportResult.ExportPath
+    $FirmwareFile = [string]$ExportResult.FirmwareImageFile
+    $FirmwareSizeBytes = [long]$ExportResult.ExportedImageSizeBytes
+
+    $ExpectedImageSHA256 = (
+        [string]$ExportResult.ExpectedImageSHA256
+    )
+
+    $ExportedImageSHA256 = (
+        [string]$ExportResult.ExportedImageSHA256
+    )
 
     # ------------------------------------------------------------
     # 5. Capability-Eigenschaften prüfen
@@ -495,13 +666,13 @@ function Send-iLOFirmware {
     }
 
     # ------------------------------------------------------------
-    # 6. Firmwaredatei unmittelbar vor Upload prüfen
+    # Uploadartefakt unmittelbar vor Upload prüfen
     # ------------------------------------------------------------
 
     if ([string]::IsNullOrWhiteSpace($FirmwarePath)) {
 
         $BlockingReasons.Add(
-            'Der PreCheck enthält keinen Firmwarepfad.'
+            'ExportResult enthält keinen ExportPath.'
         )
     }
     else {
@@ -516,7 +687,8 @@ function Send-iLOFirmware {
             )
         ) {
             $BlockingReasons.Add(
-                "Die Firmwaredatei ist nicht mehr vorhanden: $FirmwarePath"
+                "Das exportierte Firmware-Image ist nicht vorhanden: " +
+                $FirmwarePath
             )
         }
         else {
@@ -525,19 +697,54 @@ function Send-iLOFirmware {
                 Resolve-Path -LiteralPath $FirmwarePath
             ).Path
 
-            $FirmwareFile = [System.IO.Path]::GetFileName(
+            $CurrentFirmwareFile = [System.IO.Path]::GetFileName(
                 $FirmwarePath
             )
+
+            if (
+                [string]::IsNullOrWhiteSpace(
+                    $FirmwareFile
+                )
+            ) {
+                $BlockingReasons.Add(
+                    'ExportResult enthält keinen FirmwareImageFile-Wert.'
+                )
+            }
+            elseif (
+                -not $CurrentFirmwareFile.Equals(
+                    $FirmwareFile,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )
+            ) {
+                $BlockingReasons.Add(
+                    "Der Dateiname des exportierten Firmware-Images stimmt " +
+                    "nicht mit ExportResult überein. ExportResult: " +
+                    "'$FirmwareFile'; aktuell: '$CurrentFirmwareFile'."
+                )
+            }
 
             $FirmwareFileInfo = Get-Item `
                 -LiteralPath $FirmwarePath `
                 -ErrorAction Stop
 
-            $FirmwareSizeBytes = [long]$FirmwareFileInfo.Length
+            $CurrentFirmwareSizeBytes = (
+                [long]$FirmwareFileInfo.Length
+            )
 
-            if ($FirmwareSizeBytes -le 0) {
+            if ($CurrentFirmwareSizeBytes -le 0) {
                 $BlockingReasons.Add(
-                    "Die Firmwaredatei '$FirmwarePath' ist leer."
+                    "Das exportierte Firmware-Image '$FirmwarePath' ist leer."
+                )
+            }
+
+            if (
+                $CurrentFirmwareSizeBytes -ne
+                $FirmwareSizeBytes
+            ) {
+                $BlockingReasons.Add(
+                    'Die Größe des exportierten Firmware-Images hat sich ' +
+                    "verändert. ExportResult: $FirmwareSizeBytes Byte; " +
+                    "aktuell: $CurrentFirmwareSizeBytes Byte."
                 )
             }
 
@@ -547,101 +754,274 @@ function Send-iLOFirmware {
                         -LiteralPath $FirmwarePath `
                         -Algorithm SHA256 `
                         -ErrorAction Stop
-                ).Hash.ToUpperInvariant()
+                ).Hash.Trim().ToUpperInvariant()
             }
             catch {
                 $BlockingReasons.Add(
-                    "Der SHA-256 der Firmwaredatei konnte nicht erneut berechnet werden: $($_.Exception.Message)"
+                    'Der SHA-256 des exportierten Firmware-Images konnte ' +
+                    "nicht erneut berechnet werden: $($_.Exception.Message)"
                 )
             }
         }
     }
 
     # ------------------------------------------------------------
-    # 7. Hashwerte validieren und erneut vergleichen
+    # Hashketten getrennt validieren
     # ------------------------------------------------------------
 
-    $HashPattern = '^[A-Fa-f0-9]{64}$'
+    $HashPattern = '^[A-F0-9]{64}$'
 
-    $HashValues = [ordered]@{
-        ExpectedSHA256 = $ExpectedSHA256
-        PlanningSHA256 = $PlanningSHA256
-        PreCheckSHA256 = $PreCheckSHA256
-        UploadSHA256   = $UploadSHA256
+    # ------------------------------------------------------------
+    # FWPKG-Vertrauenskette
+    # ------------------------------------------------------------
+
+    $PackageHashValues = [ordered]@{
+        ExpectedPackageSHA256 = $ExpectedPackageSHA256
+        PlanningPackageSHA256 = $PlanningPackageSHA256
+        PreCheckPackageSHA256 = $PreCheckPackageSHA256
     }
 
-    # Schlüssel in ein separates String-Array kopieren.
-    # Dadurch können Werte im Dictionary sicher zurückgeschrieben werden.
-    [string[]]$HashNames = @(
-        $HashValues.Keys |
+    [string[]]$PackageHashNames = @(
+        $PackageHashValues.Keys |
             ForEach-Object {
                 [string]$_
             }
     )
 
-    foreach ($HashName in $HashNames) {
+    foreach ($HashName in $PackageHashNames) {
 
-        $HashValue = [string]$HashValues[$HashName]
+        $HashValue = [string]$PackageHashValues[$HashName]
 
-        if ([STRING]::IsNullOrWhiteSpace($HashValue)) {
+        if ([string]::IsNullOrWhiteSpace($HashValue)) {
 
             $BlockingReasons.Add(
-                "Der Hashwert '$HashName' fehlt."
+                "Der Paket-Hashwert '$HashName' fehlt."
             )
 
             continue
         }
 
         $HashValue = $HashValue.Trim().ToUpperInvariant()
+        $PackageHashValues[$HashName] = $HashValue
 
         if ($HashValue -notmatch $HashPattern) {
-
             $BlockingReasons.Add(
-                "Der Hashwert '$HashName' ist kein gültiger SHA-256."
+                "Der Paket-Hashwert '$HashName' ist kein gültiger SHA-256."
+            )
+        }
+    }
+
+    $ExpectedPackageSHA256 = (
+        [string]$PackageHashValues.ExpectedPackageSHA256
+    )
+
+    $PlanningPackageSHA256 = (
+        [string]$PackageHashValues.PlanningPackageSHA256
+    )
+
+    $PreCheckPackageSHA256 = (
+        [string]$PackageHashValues.PreCheckPackageSHA256
+    )
+
+    if (
+        $ExpectedPackageSHA256 -match $HashPattern -and
+        $PlanningPackageSHA256 -match $HashPattern -and
+        $PreCheckPackageSHA256 -match $HashPattern
+    ) {
+        $PackageHashesMatch = (
+            $ExpectedPackageSHA256.Equals(
+                $PlanningPackageSHA256,
+                [System.StringComparison]::OrdinalIgnoreCase
+            ) -and
+            $ExpectedPackageSHA256.Equals(
+                $PreCheckPackageSHA256,
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        )
+
+        if (-not $PackageHashesMatch) {
+            $BlockingReasons.Add(
+                'ExpectedPackageSHA256, PlanningPackageSHA256 und ' +
+                'PreCheckPackageSHA256 stimmen nicht überein.'
+            )
+        }
+    }
+
+    # ------------------------------------------------------------
+    # Firmware-Image-Vertrauenskette
+    # ------------------------------------------------------------
+
+    $ImageHashValues = [ordered]@{
+        ExpectedImageSHA256 = $ExpectedImageSHA256
+        ExportedImageSHA256 = $ExportedImageSHA256
+        UploadSHA256        = $UploadSHA256
+    }
+
+    [string[]]$ImageHashNames = @(
+        $ImageHashValues.Keys |
+            ForEach-Object {
+                [string]$_
+            }
+    )
+
+    foreach ($HashName in $ImageHashNames) {
+
+        $HashValue = [string]$ImageHashValues[$HashName]
+
+        if ([string]::IsNullOrWhiteSpace($HashValue)) {
+            $BlockingReasons.Add(
+                "Der Image-Hashwert '$HashName' fehlt."
             )
 
             continue
         }
 
-        $HashValues[$HashName] = $HashValue
+        $HashValue = $HashValue.Trim().ToUpperInvariant()
+        $ImageHashValues[$HashName] = $HashValue
+
+        if ($HashValue -notmatch $HashPattern) {
+            $BlockingReasons.Add(
+                "Der Image-Hashwert '$HashName' ist kein gültiger SHA-256."
+            )
+        }
     }
 
-    $ExpectedSHA256 = [string]$HashValues.ExpectedSHA256
-    $PlanningSHA256 = [string]$HashValues.PlanningSHA256
-    $PreCheckSHA256 = [string]$HashValues.PreCheckSHA256
-    $UploadSHA256 = [string]$HashValues.UploadSHA256
+    $ExpectedImageSHA256 = (
+        [string]$ImageHashValues.ExpectedImageSHA256
+    )
+
+    $ExportedImageSHA256 = (
+        [string]$ImageHashValues.ExportedImageSHA256
+    )
+
+    $UploadSHA256 = (
+        [string]$ImageHashValues.UploadSHA256
+    )
 
     if (
-        $ExpectedSHA256 -match $HashPattern -and
-        $PlanningSHA256 -match $HashPattern -and
-        $PreCheckSHA256 -match $HashPattern -and
+        $ExpectedImageSHA256 -match $HashPattern -and
+        $ExportedImageSHA256 -match $HashPattern -and
         $UploadSHA256 -match $HashPattern
     ) {
-
-        $HashesMatch = (
-            $ExpectedSHA256.Equals(
-                $PlanningSHA256,
+        $ImageHashesMatch = (
+            $ExpectedImageSHA256.Equals(
+                $ExportedImageSHA256,
                 [System.StringComparison]::OrdinalIgnoreCase
             ) -and
-            $ExpectedSHA256.Equals(
-                $PreCheckSHA256,
-                [System.StringComparison]::OrdinalIgnoreCase
-            ) -and
-            $ExpectedSHA256.Equals(
+            $ExpectedImageSHA256.Equals(
                 $UploadSHA256,
                 [System.StringComparison]::OrdinalIgnoreCase
             )
         )
 
-        if (-not $HashesMatch) {
+        if (-not $ImageHashesMatch) {
             $BlockingReasons.Add(
-                'ExpectedSHA256, PlanningSHA256, PreCheckSHA256 und UploadSHA256 stimmen nicht überein.'
+                'ExpectedImageSHA256, ExportedImageSHA256 und ' +
+                'UploadSHA256 stimmen nicht überein.'
             )
         }
     }
 
-        # ------------------------------------------------------------
-    # 7a. Upload-Sections planen
+    $HashesMatch = (
+        $PackageHashesMatch -and
+        $ImageHashesMatch
+    )
+    
+    # ------------------------------------------------------------
+    # 7. Uploadstrategie bestimmen
+    # ------------------------------------------------------------
+
+    $FirmwareExtension = (
+        [System.IO.Path]::GetExtension(
+            $FirmwareFile
+        )
+    ).ToLowerInvariant()
+
+    $HasComponentSignature = (
+        -not [string]::IsNullOrWhiteSpace(
+            $ComponentSignaturePath
+        )
+    )
+
+    switch ($FirmwareExtension) {
+
+        '.bin' {
+
+            if (-not $HasComponentSignature) {
+
+                $UploadStrategy = 'RAW_BIN_SINGLE'
+
+                $UploadRequiresChunking = $false
+                $UploadRequiresSignature = $false
+
+                $UploadStrategyReason = (
+                    'Raw-BIN ohne separate Component Signature. ' +
+                    'HPE uploadcomp verwendet hierfür einen ' +
+                    'einzelnen vollständigen Upload.'
+                )
+            }
+            else {
+
+                $UploadRequiresSignature = $true
+
+                if (
+                    $FirmwareSizeBytes -gt
+                    $MaximumSectionSizeBytes
+                ) {
+
+                    $UploadStrategy = 'SIGNED_COMPONENT_CHUNKED'
+                    $UploadRequiresChunking = $true
+
+                    $UploadStrategyReason = (
+                        'Signierte Komponente größer als 32 MiB. ' +
+                        'HPE uploadcomp verwendet fragmentierte Uploads.'
+                    )
+                }
+                else {
+
+                    $UploadStrategy = 'SIGNED_COMPONENT_SINGLE'
+                    $UploadRequiresChunking = $false
+
+                    $UploadStrategyReason = (
+                        'Signierte Komponente innerhalb der ' +
+                        '32-MiB-Grenze.'
+                    )
+                }
+            }
+        }
+
+        '.fwpkg' {
+
+            $UploadStrategy = 'FWPKG_V2_DIRECT'
+
+            $UploadRequiresChunking = $false
+            $UploadRequiresSignature = $false
+
+            $UploadStrategyReason = (
+                'FWPKG-v2: direkter Paketupload gemäß ' +
+                'HPE-Referenzimplementierung. ' +
+                'Versionsabhängige Freigabe noch erforderlich.'
+            )
+        }
+
+        default {
+
+            $UploadStrategy = 'UNSUPPORTED'
+
+            $BlockingReasons.Add(
+                "Für die Dateiendung '$FirmwareExtension' " +
+                'ist keine freigegebene Uploadstrategie definiert.'
+            )
+        }
+    }
+
+    Write-Verbose (
+        "Uploadstrategie: $UploadStrategy. " +
+        "$UploadStrategyReason"
+    )
+
+       # ------------------------------------------------------------
+    # 7a. Upload-Sections entsprechend Strategie planen
     # ------------------------------------------------------------
 
     if (
@@ -649,69 +1029,131 @@ function Send-iLOFirmware {
         $FirmwareSizeBytes -gt 0
     ) {
 
-        $ChunkedUpload = (
-            $FirmwareSizeBytes -gt $MaximumSectionSizeBytes
-        )
+        $SectionPlan.Clear()
 
-        $SectionCount = [int][Math]::Ceiling(
-            $FirmwareSizeBytes /
-            [double]$MaximumSectionSizeBytes
-        )
+        switch ($UploadStrategy) {
 
-        if ($SectionCount -lt 1) {
+            'RAW_BIN_SINGLE' {
 
-            $BlockingReasons.Add(
-                'Für die Firmwaredatei konnte kein gültiger Section-Plan erzeugt werden.'
-            )
-        }
-        else {
-
-            for (
-                $PlannedSectionNumber = 0
-                $PlannedSectionNumber -lt $SectionCount
-                $PlannedSectionNumber++
-            ) {
-
-                [long]$PlannedOffsetBytes = (
-                    [long]$PlannedSectionNumber *
-                    $MaximumSectionSizeBytes
-                )
-
-                [long]$PlannedRemainingBytes = (
-                    $FirmwareSizeBytes -
-                    $PlannedOffsetBytes
-                )
-
-                [long]$PlannedSizeBytes = [Math]::Min(
-                    $MaximumSectionSizeBytes,
-                    $PlannedRemainingBytes
-                )
-
-                if ($PlannedSizeBytes -le 0) {
-
-                    $BlockingReasons.Add(
-                        "Für Section $PlannedSectionNumber wurde eine ungültige Größe von $PlannedSizeBytes Byte berechnet."
-                    )
-
-                    continue
-                }
+                $ChunkedUpload = $false
+                $SectionCount = 1
 
                 $SectionPlan.Add(
                     [PSCustomObject]@{
-                        SectionNumber     = $PlannedSectionNumber
-                        OffsetBytes       = $PlannedOffsetBytes
-                        SizeBytes         = $PlannedSizeBytes
-                        ComponentFileName = $FirmwareFile
+                        SectionNumber     = 0
+                        OffsetBytes       = [long]0
+                        SizeBytes         = [long]$FirmwareSizeBytes
+                        ComponentFilename = $FirmwareFile
                         UpdateRepository  = $true
                         UpdateTarget      = $false
                     }
                 )
             }
 
+            'SIGNED_COMPONENT_SINGLE' {
+
+                $ChunkedUpload = $false
+                $SectionCount = 1
+
+                $SectionPlan.Add(
+                    [PSCustomObject]@{
+                        SectionNumber     = 0
+                        OffsetBytes       = [long]0
+                        SizeBytes         = [long]$FirmwareSizeBytes
+                        ComponentFilename = $FirmwareFile
+                        UpdateRepository  = $true
+                        UpdateTarget      = $false
+                    }
+                )
+            }
+
+            'SIGNED_COMPONENT_CHUNKED' {
+
+                $ChunkedUpload = $true
+
+                $SectionCount = [int][Math]::Ceiling(
+                    $FirmwareSizeBytes /
+             [double]$MaximumSectionSizeBytes
+                )
+
+                for (
+                    $PlannedSectionNumber = 0
+                    $PlannedSectionNumber -lt $SectionCount
+                    $PlannedSectionNumber++
+                ) {
+
+                    [long]$PlannedOffsetBytes = (
+                        [long]$PlannedSectionNumber *
+                        $MaximumSectionSizeBytes
+                    )
+
+                    [long]$PlannedRemainingBytes = (
+                        $FirmwareSizeBytes -
+                        $PlannedOffsetBytes
+                    )
+
+                    [long]$PlannedSizeBytes = :Min(
+                        $MaximumSectionSizeBytes,
+                        $PlannedRemainingBytes
+                    )
+
+                    if ($PlannedSizeBytes -le 0) {
+
+                        $BlockingReasons.Add(
+                            "Für Section $PlannedSectionNumber wurde " +
+                            "eine ungültige Größe berechnet."
+                        )
+
+                        continue
+                    }
+
+                    $SectionPlan.Add(
+                        [PSCustomObject]@{
+                            SectionNumber     = $PlannedSectionNumber
+                            OffsetBytes       = $PlannedOffsetBytes
+                            SizeBytes         = $PlannedSizeBytes
+                            ComponentFilename = $FirmwareFile
+                            UpdateRepository  = $true
+                            UpdateTarget      = $false
+                        }
+                    )
+                }
+            }
+
+            'FWPKG_V2_DIRECT' {
+
+                $ChunkedUpload = $false
+                $SectionCount = 0
+
+                $BlockingReasons.Add(
+                    'FWPKG_V2_DIRECT ist erkannt, aber noch nicht ' +
+                    'für den tatsächlichen Upload freigegeben.'
+                )
+            }
+
+            default {
+
+                $ChunkedUpload = $false
+                $SectionCount = 0
+
+                $BlockingReasons.Add(
+                    "Für UploadStrategy '$UploadStrategy' ist " +
+                    'keine freigegebene Section-Planung vorhanden.'
+                )
+            }
+        }
+
+        # --------------------------------------------------------
+        # Section-Plan validieren
+        # --------------------------------------------------------
+
+        if ($SectionCount -gt 0) {
+
             if ($SectionPlan.Count -ne $SectionCount) {
 
                 $BlockingReasons.Add(
-                    "Der erzeugte Section-Plan enthält $($SectionPlan.Count) Sections, erwartet wurden jedoch $SectionCount."
+                    "Der Section-Plan enthält $($SectionPlan.Count) " +
+                    "Sections, erwartet wurden $SectionCount."
                 )
             }
 
@@ -728,7 +1170,10 @@ function Send-iLOFirmware {
             ) {
 
                 $BlockingReasons.Add(
-                    "Die Summe der geplanten Sections entspricht nicht der Firmwaregröße. Firmware: $FirmwareSizeBytes Byte; geplant: $PlannedTotalBytes Byte."
+                    "Die Summe der geplanten Sections entspricht " +
+                    "nicht der Firmwaregröße. Firmware: " +
+                    "$FirmwareSizeBytes Byte; geplant: " +
+                    "$PlannedTotalBytes Byte."
                 )
             }
         }
@@ -736,7 +1181,7 @@ function Send-iLOFirmware {
     else {
 
         $BlockingReasons.Add(
-            'Die Größe der Firmwaredatei ist für die Section-Berechnung ungültig.'
+            'Die Größe der Firmwaredatei ist für die Section-Planung ungültig.'
         )
     }
 
@@ -801,19 +1246,6 @@ function Send-iLOFirmware {
             }
         }
     }
-   elseif (
-        -not [string]::IsNullOrWhiteSpace($FirmwareFile) -and
-        $FirmwareFile.EndsWith(
-            '.fwpkg',
-            [System.StringComparison]::OrdinalIgnoreCase
-        )
-    ) {
-        $Warnings.Add(
-            "Für das FWPKG '$FirmwareFile' wurde keine separate .compsig-Datei angegeben. " +
-            "Für HPE iLO FWPKG-Dateien ist eine separate Component Signature nicht generell erforderlich. " +
-            "Der Repository-Upload wird zugelassen; die Integritätsprüfung erfolgt zusätzlich über den offiziellen HPE SHA-256."
-        )
-}
 
     # ------------------------------------------------------------
     # 9. Gemeinsame read-only GET-Parameter
@@ -942,11 +1374,25 @@ function Send-iLOFirmware {
             ComponentSignatureFile        = $SignatureFile
             ComponentSignatureSizeBytes   = $SignatureSizeBytes
 
-            ExpectedSHA256               = $ExpectedSHA256
-            PlanningSHA256               = $PlanningSHA256
-            PreCheckSHA256               = $PreCheckSHA256
-            UploadSHA256                 = $UploadSHA256
-            HashesMatch                  = $HashesMatch
+            PackagePath                = $PackagePath
+            PackageFile                = $PackageFile
+
+            ExpectedPackageSHA256      = $ExpectedPackageSHA256
+            PlanningPackageSHA256      = $PlanningPackageSHA256
+            PreCheckPackageSHA256      = $PreCheckPackageSHA256
+            PackageHashesMatch         = $PackageHashesMatch
+
+            ExpectedImageSHA256        = $ExpectedImageSHA256
+            ExportedImageSHA256        = $ExportedImageSHA256
+            UploadSHA256               = $UploadSHA256
+            ImageHashesMatch           = $ImageHashesMatch
+
+            HashesMatch                = $HashesMatch
+
+            ExportStatus               = $ExportStatus
+            ExportVerified             = [bool]$ExportResult.ExportVerified
+            ImageSizeVerified          = [bool]$ExportResult.ImageSizeVerified
+            ImageHashVerified          = [bool]$ExportResult.ImageHashVerified
 
             HttpPushUri                  = $HttpPushUri
             RepositoryUri                = $RepositoryUri
@@ -986,6 +1432,12 @@ function Send-iLOFirmware {
             WarningCount                  = $Warnings.Count
             Warnings                      = @($Warnings)
             Error                         = $UploadError
+
+            UploadStrategy           = $UploadStrategy
+            UploadStrategyReason     = $UploadStrategyReason
+
+            UploadRequiresChunking   = $UploadRequiresChunking
+            UploadRequiresSignature  = $UploadRequiresSignature
         }
     }
 
@@ -1188,28 +1640,68 @@ function Send-iLOFirmware {
             $SectionNumber++
         ) {
 
-            $CurrentSectionNumber = $SectionNumber
+            # ----------------------------------------------------
+            # Section-Daten aus dem geprüften SectionPlan übernehmen
+            # ----------------------------------------------------
 
-            $CurrentSectionOffset = (
-                [long]$SectionNumber *
-                $MaximumSectionSizeBytes
+            if ($SectionNumber -ge $SectionPlan.Count) {
+                throw (
+                    "Section $SectionNumber existiert nicht im " +
+                    'geprüften SectionPlan.'
+                )
+            }
+
+            $CurrentSectionPlan = $SectionPlan[$SectionNumber]
+
+            $CurrentSectionNumber = [int](
+                $CurrentSectionPlan.SectionNumber
             )
 
-            $RemainingBytes = (
-                $FirmwareSizeBytes -
-                $CurrentSectionOffset
+            $CurrentSectionOffset = [long](
+                $CurrentSectionPlan.OffsetBytes
             )
 
-            $CurrentSectionSizeBytes = [long][Math]::Min(
-                $MaximumSectionSizeBytes,
-                $RemainingBytes
+            $CurrentSectionSizeBytes = [long](
+                $CurrentSectionPlan.SizeBytes
             )
+
+            if ($CurrentSectionNumber -ne $SectionNumber) {
+                throw (
+                    "SectionPlan ist inkonsistent. Erwartet: " +
+                    "$SectionNumber; tatsächlich: $CurrentSectionNumber."
+                )
+            }
+
+            if (
+                $CurrentSectionOffset -lt 0 -or
+                $CurrentSectionSizeBytes -le 0 -or
+                $CurrentSectionOffset -gt $FirmwareSizeBytes -or
+                $CurrentSectionSizeBytes -gt (
+                    $FirmwareSizeBytes - $CurrentSectionOffset
+                )
+            ) {
+                throw (
+                    "Section $SectionNumber besitzt ungültige " +
+                    'Offset- oder Größenwerte.'
+                )
+            }
 
             if ($CurrentSectionSizeBytes -le 0) {
                 throw (
                     "Für Section $SectionNumber wurde eine ungültige " +
                     "Größe von $CurrentSectionSizeBytes Byte berechnet."
                 )
+            }
+
+            if ($ChunkedUpload) {
+                $SectionUploadFileName = (
+                    $FirmwareFile +
+                    '.part' +
+                    ($SectionNumber + 1)
+                )
+            }
+            else {
+                $SectionUploadFileName = $FirmwareFile
             }
 
             Write-Verbose (
@@ -1250,6 +1742,7 @@ function Send-iLOFirmware {
                         $BytesStillRequired
                     )
 
+                   
                     $BytesRead = $FirmwareStream.Read(
                         $Buffer,
                         0,
@@ -1272,10 +1765,27 @@ function Send-iLOFirmware {
                     $BytesStillRequired -= $BytesRead
                 }
 
+                 if (
+                    $SectionMemoryStream.Length -ne
+                    $CurrentSectionSizeBytes
+                ) {
+                    throw (
+                        "Die eingelesene Firmwaregröße stimmt nicht mit dem " +
+                        "SectionPlan überein. Erwartet: " +
+                        "$CurrentSectionSizeBytes Byte; gelesen: " +
+                        "$($SectionMemoryStream.Length) Byte."
+                    )
+                }
+
+                Write-Verbose (
+                    "Firmware-Section vollständig eingelesen: " +
+                    "$($SectionMemoryStream.Length) Byte."
+                )
+                
                 $SectionMemoryStream.Position = 0
 
                 # ------------------------------------------------
-                # HPE-Uploadparameter für diese Section
+                # HPE-Uploadparameter entsprechend Uploadstrategie
                 # ------------------------------------------------
 
                 $UploadParameterObject = [ordered]@{
@@ -1283,10 +1793,14 @@ function Send-iLOFirmware {
                     UpdateTarget     = $false
                     ETag             = $UploadCurrentEtag
                     Section          = $SectionNumber
+                    UpdateRecoverySet = $false
+                    TPMOverride       = $false
                 }
 
+                # Nur fragmentierte Komponenten benötigen
+                # den Namen der zusammengesetzten Datei.
                 if ($ChunkedUpload) {
-                    $UploadParameterObject['ComponentFileName'] = (
+                    $UploadParameterObject['ComponentFilename'] = (
                         $FirmwareFile
                     )
                 }
@@ -1302,9 +1816,31 @@ function Send-iLOFirmware {
                 # Multipart-Container erzeugen
                 # ------------------------------------------------
 
-                $MultipartContent = (
-                    [System.Net.Http.MultipartFormDataContent]::new()
+                $MultipartBoundary = (
+                    '------------------------' +
+                    [guid]::NewGuid().ToString('N')
                 )
+
+                $MultipartContent = (
+                    [System.Net.Http.MultipartFormDataContent]::new(
+                        $MultipartBoundary
+                    )
+                )
+
+                $BoundaryParameter = (
+                    $MultipartContent.Headers.ContentType.Parameters |
+                        Where-Object {
+                            $_.Name -eq 'boundary'
+                        } |
+                        Select-Object -First 1
+                )
+
+                if ($null -eq $BoundaryParameter) {
+                    throw 'Der Multipart-Boundary-Parameter konnte nicht ermittelt werden.'
+                }
+
+                # Quotes explizit entfernen.
+                $BoundaryParameter.Value = $MultipartBoundary
 
                 $SessionKeyContent = (
                     [System.Net.Http.StringContent]::new(
@@ -1317,6 +1853,7 @@ function Send-iLOFirmware {
                     $SessionKeyContent,
                     'sessionKey'
                 )
+                $SessionKeyContent.Headers.ContentDisposition.Name = '"sessionKey"'
 
                 $ParametersContent = (
                     [System.Net.Http.StringContent]::new(
@@ -1333,6 +1870,7 @@ function Send-iLOFirmware {
                     $ParametersContent,
                     'parameters'
                 )
+                $ParametersContent.Headers.ContentDisposition.Name = '"parameters"'
 
                 $ParametersContentDisposition = (
                     $ParametersContent.Headers.ContentDisposition.ToString()
@@ -1381,12 +1919,11 @@ function Send-iLOFirmware {
                 )
 
                 $FirmwareContentDisposition.Name = '"file"'
+
                 $FirmwareContentDisposition.FileName = (
-                    '"' + $FirmwareFile + '"'
+                    '"' + $SectionUploadFileName + '"'
                 )
 
-                # Der HPE CGI-Upload bekommt ausschließlich filename=.
-                # .NET würde ansonsten zusätzlich filename*= nach RFC 5987 erzeugen.
                 $FirmwareContentDisposition.FileNameStar = $null
 
                 $FirmwareContent.Headers.ContentDisposition = (
@@ -1432,7 +1969,14 @@ function Send-iLOFirmware {
                         )
                     )
 
+                    $SignatureContentDisposition = (
+                        [System.Net.Http.Headers.ContentDispositionHeaderValue]::new(
+                            'form-data'
+                        )
+                    )
+
                     $SignatureContentDisposition.Name = '"compsig"'
+
                     $SignatureContentDisposition.FileName = (
                         '"' + $SignatureFile + '"'
                     )
@@ -1452,10 +1996,11 @@ function Send-iLOFirmware {
                 # Section senden
                 # ------------------------------------------------
 
-                Write-Verbose (
+               Write-Verbose (
                     "Übertrage RepositoryOnly-Section " +
                     "$SectionNumber von $($SectionCount - 1). " +
-                    "ComponentFileName='$FirmwareFile'; " +
+                    "SectionUploadFileName='$SectionUploadFileName'; " +
+                    "ComponentFilename='$FirmwareFile'; " +
                     "UpdateRepository=True; UpdateTarget=False."
                 )
 
@@ -1518,12 +2063,13 @@ Write-Verbose "Parameters JSON: $UploadParameterJson"
                         SectionNumber              = $SectionNumber
                         OffsetBytes                = $CurrentSectionOffset
                         SizeBytes                  = $CurrentSectionSizeBytes
-                        ComponentFileName          = $FirmwareFile
+                        ComponentFilename          = $FirmwareFile
                         UpdateRepository           = $true
                         UpdateTarget               = $false
                         UploadCurrentEtag          = $UploadCurrentEtag
                         ParametersJson             = $UploadParameterJson
                         MultipartContentType       = $MultipartContentType
+                        MultipartBoundary          = $MultipartBoundary
                         FirmwareContentType        = $FirmwareContentType
                         FirmwareContentDisposition = $FirmwareContentDisposition
                         HttpStatusCode             = $StatusCode
@@ -1532,6 +2078,7 @@ Write-Verbose "Parameters JSON: $UploadParameterJson"
                         ResponseContent            = $UploadResponseContent
                         ParametersContentDisposition = $ParametersContentDisposition
                         ParametersContentType        = $ParametersContentType
+                        SectionUploadFileName       = $SectionUploadFileName
                     }
                 )
 
