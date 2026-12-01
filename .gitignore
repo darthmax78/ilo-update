@@ -23,3 +23,6 @@ logs/*.csv
 
 # Productive firmware target configuration
 config/ilo-firmware-targets.csv
+
+# Extracted firmware images
+firmware/extracted/
